@@ -341,6 +341,9 @@ class FleetController(Controller):
         actual={key:box.watts for key,box in boxes.items()}
         self.observe_assignment(boxes,rows,now)
         complete=all(value is not None for value in actual.values())
+        # The grid meter contains what a wallbox draws that does not report. Without vehicle control
+        # nothing is released to a wallbox, so the storage alone can rely on the meter.
+        unreported_allowed='vehicle' not in self.control_domains()
         # A wallbox may report a start before the grid meter does.
         sample=instant(shared_sources['sources'].get('grid',{}).get('sample'))
         metered={key:app.metered_car(boxes[key],sample) or 0 for key,app,_ in self.controllers}
@@ -358,7 +361,7 @@ class FleetController(Controller):
             # Unknown charger consumption earns no credit for a reduction.
             portable_only = all(actual[identity] is not None or optional_charger(child.config.wallbox)
                                 for identity, child, _ in self.controllers)
-            if grid is not None and (complete or portable_only):
+            if grid is not None and (complete or portable_only or unreported_allowed):
                 effective=reserved_grid(grid,metered,self.targets,key)
                 proxy.rows[opts["grid_entity"]]={**rows[opts["grid_entity"]],"state":str(effective),
                     "attributes":{**rows[opts["grid_entity"]].get("attributes",{}),"unit_of_measurement":"W"}}
@@ -481,7 +484,7 @@ class FleetController(Controller):
                 for _,app,_ in self.controllers),
             grid,*self.metered_storage(battery.discharge,battery.charge,grid))
         planned_command=command
-        if grid is None or not (complete or portable_only):
+        if grid is None or not (complete or portable_only or unreported_allowed):
             # Without a usable common grid reading nothing is charged from the grid.
             self.import_cut='measurement_missing'
             command=within_import_limit(command,0,None,None,None)

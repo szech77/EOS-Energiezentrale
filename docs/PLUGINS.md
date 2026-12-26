@@ -1088,6 +1088,29 @@ Steuerung, nach Fehlern und nach einem Neustart. Nach 15 Minuten folgt der Stopp
 Absicherung erneut. Wird die Sperre am Gerät anders gelöst, sieht die Regelung das im nächsten
 Zyklus und stoppt dann.
 
+## Wallbox nicht erreichbar oder abgebaut
+
+Eine mobile Wallbox ist nicht immer angeschlossen. Ob sie mobil oder fest montiert ist, weiß
+die Energiezentrale nicht; entscheidend ist, wie die Wallbox angebunden ist. Auch eine fest
+montierte Wallbox zählt als fehlend, wenn ihre Integration in Home Assistant ausfällt.
+
+| Anbindung der Wallbox | Nur Speicher gesteuert | Speicher und E-Auto gesteuert |
+|---|---|---|
+| Direkt: `goe_http_v2`, `nrgkick_local`, `ocpp` | Speicher läuft | Speicher läuft, das E-Auto gilt als nicht verbunden |
+| Über Home Assistant: `generic` (jede Wallbox über ihre Entitäten, auch der Shelly EV Charger), `nrgkick`, `switched_socket` | Speicher läuft | Fehlt sie beim Start, wartet die Steuerung, auch für den Speicher. Fällt sie im Betrieb aus, lädt der Speicher nach 2 Minuten nicht mehr aus dem Netz, bis sie sich wieder meldet |
+
+„Gesteuert“ schließt den Probebetrieb ein. Sind Speicher und E-Autos gesteuert, genügt eine
+fehlende über Home Assistant angebundene Wallbox, damit auch die anderen E-Autos nicht laden.
+
+Fehlt eine solche Wallbox länger, die Steuerung des E-Autos ausschalten: Der Speicher folgt dann
+weiter dem EOS-Plan, nach einem Ausfall im Betrieb lädt er spätestens nach 5 Minuten Haltezeit
+wieder aus dem Netz. Der Netzzähler misst auch, was eine Wallbox ohne Meldung verbraucht, die
+Netzbezugsgrenze gilt also weiter. Der Hinweis auf die fehlenden Messwerte bleibt bestehen.
+
+Lässt sich der Stopp an der Wallbox beim Ausschalten nicht bestätigen, meldet die Energiezentrale
+eine nicht bestätigte Gerätefreigabe und wiederholt den Stopp. Die Steuerung des E-Autos ist
+trotzdem aus. Eine Wallbox, die nur ihre Verbindung verloren hat, kann bis dahin weiterladen.
+
 ## go-e Charger direkt über die lokale HTTP-API v2
 
 Das Plugin **go-e Charger – lokale HTTP-API v2** (`goe_http_v2`) steuert einen
