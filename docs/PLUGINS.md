@@ -1107,6 +1107,10 @@ weiter dem EOS-Plan, nach einem Ausfall im Betrieb lädt er spätestens nach 5 M
 wieder aus dem Netz. Der Netzzähler misst auch, was eine Wallbox ohne Meldung verbraucht, die
 Netzbezugsgrenze gilt also weiter. Der Hinweis auf die fehlenden Messwerte bleibt bestehen.
 
+Lässt sich der Stopp an der Wallbox beim Ausschalten nicht bestätigen, meldet die Energiezentrale
+eine nicht bestätigte Gerätefreigabe und wiederholt den Stopp. Die Steuerung des E-Autos ist
+trotzdem aus. Eine Wallbox, die nur ihre Verbindung verloren hat, kann bis dahin weiterladen.
+
 ## go-e Charger direkt über die lokale HTTP-API v2
 
 Das Plugin **go-e Charger – lokale HTTP-API v2** (`goe_http_v2`) steuert einen

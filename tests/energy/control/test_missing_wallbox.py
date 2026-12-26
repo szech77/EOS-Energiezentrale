@@ -124,3 +124,26 @@ def test_storage_control_still_waits_without_a_grid_reading(site):
     installed = site('generic', ENTITIES)
     installed.grid('unavailable')
     assert installed.run(0, 15) is None
+
+
+@pytest.mark.parametrize('stop_refused', [False, True])
+def test_switching_vehicle_control_off_resumes_grid_charging_after_an_outage(site, stop_refused):
+    installed = site('switched_socket', SOCKET, vehicle=True)
+    installed.report(True)
+    assert installed.run(0, 30).mode == 'grid_charge'
+    installed.report(None)
+    if stop_refused:
+        installed.ha.set = Mock(side_effect=OSError('unreachable'))
+    assert installed.run(30, 300).charge_w == 0
+    if stop_refused:
+        with pytest.raises(OSError):
+            installed.app.set_control(vehicle=False)
+    else:
+        installed.app.set_control(vehicle=False)
+    attempts = installed.ha.set.call_count if stop_refused else 0
+    assert installed.run(300, 605).mode == 'grid_charge'
+    vehicle = installed.app.control_view()['vehicle']
+    assert (vehicle['enabled'], vehicle['release_pending']) == (False, stop_refused)
+    assert ('release' in installed.app.errors) is stop_refused
+    if stop_refused:
+        assert installed.ha.set.call_count > attempts, 'the stop is not repeated'
