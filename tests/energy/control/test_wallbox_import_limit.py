@@ -1,4 +1,5 @@
 """The wallbox near the grid import limit: cut at once, raise and restart only after a hold time."""
+from dataclasses import replace
 from datetime import timedelta
 from random import Random
 
@@ -6,7 +7,7 @@ import pytest
 
 from custom_components.eos_energiezentrale.energy.control.storage_power import StoragePower
 from custom_components.eos_energiezentrale.energy.model.domain import (
-    GRID_CHARGE_HOLD_S, VEHICLE_IMPORT_MARGIN_W, vehicle_within_import_limit,
+    GRID_CHARGE_HOLD_S, THREE_PHASES_HOLD_S, VEHICLE_IMPORT_MARGIN_W, vehicle_within_import_limit,
 )
 from custom_components.eos_energiezentrale.energy.sdk.contracts import BatteryCommand
 from helpers.common import NOW
@@ -127,3 +128,113 @@ def test_a_clock_set_back_does_not_block_grid_charging_of_the_storage():
     power.begin_cycle(back)
     power.begin_cycle(back)
     assert power.changed_seconds(back + timedelta(seconds=GRID_CHARGE_HOLD_S)) == GRID_CHARGE_HOLD_S
+
+
+def switched(site, start=0):
+    """When the wallbox was switched on and off, as (seconds, on)."""
+    return [(row['seconds'], value) for row in site.log if row['seconds'] >= start
+            for value in writes([row], WALLBOX['enable'])]
+
+
+def planned_power(site, watts):
+    """EOS plans ``watts`` for the vehicle."""
+    regulate = site.app.regulate_car
+    site.app.regulate_car = lambda box, live, planned, *rest: regulate(box, live, min(planned, watts), *rest)
+
+
+def test_a_stop_while_the_limit_switches_to_one_phase_waits_as_well(plant):
+    site = plant({'grid_limit_w': 17250}, fast=True, phase_auto=True)
+    site.run(60, 1000)
+    site.run(5, 14000)
+    site.run(5, 17000)
+    site.run(400, 1000)
+    (stopped, _), (started, on), *_ = switched(site, 60)
+    assert on and GRID_CHARGE_HOLD_S <= started - stopped <= GRID_CHARGE_HOLD_S + 30
+
+
+@pytest.mark.parametrize('watts', [4400, 11040])
+def test_a_load_that_ends_while_the_phases_switch_does_not_bring_back_three_phases_at_once(plant, watts):
+    site = plant({'grid_limit_w': 11000 if watts == 4400 else 17250}, fast=True, phase_auto=True)
+    planned_power(site, watts)
+    site.run(60, 3000)
+    site.run(5, 7500 if watts == 4400 else 14000)
+    rows = site.run(THREE_PHASES_HOLD_S - 20, 3000)
+    assert [int(value) for value in writes(rows, WALLBOX['phases'])] == [1]
+    # One phase starts right after the switch and goes on; its current may rise after the usual hold time.
+    assert writes(rows, WALLBOX['enable']) == [True]
+    assert rows[-1]['car'] > 3500
+    assert int(writes(site.run(120, 3000), WALLBOX['phases'])[-1]) == 3
+
+
+@pytest.mark.parametrize('phase_auto', [False, True])
+@pytest.mark.parametrize('house', [1900, 6500])
+def test_a_start_that_is_reported_late_is_not_stopped_by_its_own_hold_time(plant, house, phase_auto):
+    site = plant({'grid_limit_w': 11000}, fast=True, phase_auto=phase_auto)
+    site.start_report_s = 30
+    site.run(1800, house)
+    assert [on for _, on in switched(site)].count(False) == 0
+    assert all(row['car'] > 0 for row in site.log[-300:])
+    assert max(row['grid'] for row in site.log) <= 11000
+
+
+def test_a_start_that_is_never_reported_still_ends_the_hold_time(plant):
+    """As in shadow mode: the repeated start command must not begin the hold time again."""
+    site = plant({'grid_limit_w': 11000}, fast=True, phase_auto=False)
+    site.start_report_s = 10**6
+    site.run(60, 6000)
+    before = site.log[-1]['car']
+    rows = site.run(GRID_CHARGE_HOLD_S + 60, 2000)
+    assert 0 < before < rows[-1]['car']
+
+
+@pytest.mark.parametrize('share', [.6, 1])
+def test_an_on_off_charger_keeps_the_hold_time_also_for_a_smaller_plan(plant, share):
+    site = plant({'grid_limit_w': 17250}, fast=True, phase_auto=False)
+    driver = site.app.config.wallbox
+    driver.features = replace(driver.features, phase_switching=False, fixed_current=True)
+    planned_power(site, share * 11040)
+    for _ in range(60):
+        site.run(30, 5000)
+        site.run(30, 8000)
+    assert 1 <= [on for _, on in switched(site)].count(True) <= 12  # Without the hold time 60.
+
+
+@pytest.mark.parametrize('seed', range(3))
+def test_a_plan_just_above_three_phases_does_not_change_the_phases_all_the_time(plant, seed):
+    site, random = plant({'grid_limit_w': 11000}, fast=True, phase_auto=True), Random(seed)
+    planned_power(site, 4300)
+    for _ in range(720):
+        site.run(5, 11000 - 100 - 4500 + random.uniform(-800, 800))
+    # About 100 without any hold time, up to 28 if three phases came back with the usual one.
+    assert 1 <= [on for _, on in switched(site)].count(True) <= 18
+
+
+def test_pv_charging_does_not_wait_for_three_phases_after_a_cut_by_the_limit(plant):
+    site = plant({'grid_limit_w': 11000}, fast=True, phase_auto=True)
+    site.run(60, 1000)
+    site.run(60, 8500)
+    assert int(site.value(WALLBOX['phases'])) == 1
+    site.site.settings(fast=False, pv=True, phase_auto=True, battery_pv_support=False)
+    assert int(writes(site.run(400, 1000, pv=14000), WALLBOX['phases'])[-1]) == 3
+
+
+@pytest.mark.parametrize('late', [30, 60])
+def test_a_power_that_is_reported_late_does_not_stop_the_own_start(plant, late):
+    site = plant({'grid_limit_w': 11000}, fast=True, phase_auto=False)
+    site.start_report_s = site.power_report_s = late
+    site.run(1800, 1900)
+    assert [on for _, on in switched(site)].count(False) == 0
+    assert all(row['car'] > 0 and row['grid'] <= 11000 for row in site.log[1:])
+
+
+def test_a_power_that_is_reported_late_does_not_delay_a_cut_or_a_smaller_plan(plant):
+    site = plant({'grid_limit_w': 11000}, fast=True, phase_auto=False)
+    site.power_report_s = 60
+    site.run(10, 1900)
+    # Above the limit the charge is cut in the first cycle that sees it.
+    assert site.run(10, 9000)[-1]['car'] == 0
+    site = plant({'grid_limit_w': 17250}, fast=True, phase_auto=False)
+    site.power_report_s = 60
+    site.run(10, 1000)
+    planned_power(site, 5000)
+    assert 0 < site.run(30, 1000)[-1]['car'] <= 5000

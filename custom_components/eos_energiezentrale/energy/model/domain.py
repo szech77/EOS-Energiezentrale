@@ -224,6 +224,11 @@ def mode_command(order, soc, settings, pv_car, grid, discharge, charge):
 # After a cut a vehicle keeps this much below the free import. It covers the usual changes of the
 # house load, so that the next one does not cut again.
 VEHICLE_IMPORT_MARGIN_W = 300
+# After a cut to one phase three phases wait longer than a rise of the current: each change stops the
+# charge, and with a plan just above the least power of three phases the next peak would end them again.
+THREE_PHASES_HOLD_S = 900
+# So long after a command an older power reading of the wallbox does not count as "not charging".
+VEHICLE_READING_WAIT_S = 90
 
 
 def vehicle_within_import_limit(free, current, limited_s=None):

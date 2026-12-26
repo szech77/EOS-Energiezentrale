@@ -36,6 +36,10 @@ class Plant:
         self.battery_plan, self.car_plan = ('IDLE', 1), ('IDLE', 0)
         self.threshold = None
         self.seconds, self.clock_offset, self.log = 0, 0, []
+        # The wallbox reports a start only after this time, although it charges at once.
+        self.start_report_s, self.started_at = 0, None
+        # Age of the power reading of the wallbox.
+        self.power_report_s, self.car_powers = 0, []
 
     def value(self, entity):
         state = self.ha.rows[entity]['state']
@@ -54,9 +58,25 @@ class Plant:
             plan['id'] = 'plan-ohmrakel42@test'
         return plan
 
+    def released(self):
+        return self.started_at is not None or self.value(WALLBOX['enable']) == 'on'
+
+    def report_start(self):
+        """Show the release as the wallbox reports it now."""
+        if self.started_at is not None:
+            reported = self.seconds - self.started_at >= self.start_report_s
+            self.ha.rows[WALLBOX['enable']]['state'] = 'on' if reported else 'off'
+
+    def report_power(self, car, now):
+        """Show the power as the wallbox measured it ``power_report_s`` ago."""
+        self.car_powers.append((self.seconds, car, now.isoformat()))
+        shown = [entry for entry in self.car_powers if entry[0] <= self.seconds - self.power_report_s]
+        _, power, reported = (shown or self.car_powers)[-1 if shown else 0]
+        self.ha.rows[WALLBOX['power']].update(state=str(power), last_reported=reported, last_updated=reported)
+
     def powers(self, house, pv):
         car = (self.value(WALLBOX['current']) * self.value(WALLBOX['phases']) * 230
-               if self.value(WALLBOX['enable']) == 'on' else 0)
+               if self.released() else 0)
         net, mode, charge, discharge = house + car - pv, self.value(STORAGE['mode']), 0, 0
         if mode == 'Charge from Grid':
             charge = self.value(STORAGE['grid_charge'])
@@ -76,6 +96,8 @@ class Plant:
                               (STORAGE['discharge_power'], discharge), (WALLBOX['power'], car),
                               (WALLBOX['status'], 'charging' if car else 'connected')):
             self.ha.rows[entity]['state'] = str(value)
+        self.report_start()
+        self.report_power(car, now)
         self.app.config.eos.plan.return_value = self.plan(now)
         before = len(self.ha.writes)
         PlantClock.current = now
@@ -83,6 +105,8 @@ class Plant:
             self.app.tick(now, self.seconds)
         row = {'seconds': self.seconds, 'car': car, 'charge': charge, 'discharge': discharge, 'grid': grid,
                'writes': self.ha.writes[before:]}
+        for value in writes([row], WALLBOX['enable']):
+            self.started_at = None if not value else self.seconds if self.started_at is None else self.started_at
         self.log.append(row)
         self.seconds += 5
         return row
