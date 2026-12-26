@@ -79,6 +79,19 @@ class StoragePower:
         self.charge_pending = self.discharge_pending = False
         # Time of the last change of the grid charging power, see changed_seconds.
         self.charge_changed_at = None
+        self.cycle_at = None
+
+    def begin_cycle(self, now):
+        """Commands keep their age when the system clock goes back, instead of lying in the future.
+
+        Vehicle controllers of a fleet share this object: a second call with the same time does nothing."""
+        if self.cycle_at is not None and now < self.cycle_at:
+            by = self.cycle_at - now
+            for name in ('charge_since', 'charge_changed_at', 'discharge_since', 'reduced_at'):
+                if (moment := getattr(self, name)) is not None:
+                    setattr(self, name, moment - by)
+            self.trace = PowerTrace()
+        self.cycle_at = now
 
     def state(self):
         """The command state without the readings, see ``withdraw``."""

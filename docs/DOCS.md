@@ -110,7 +110,10 @@ aufheben, soweit Speichergrenzen und Messwerte das zulassen. Für Fronius gilt
 standardmäßig 4760 W als Lade- und Entladebasis. Netzlimit: 17250 W.
 
 Phasenwechsel benötigen stabilen Überschuss beziehungsweise Mangel über die
-eingestellte Wartezeit (standardmäßig 60 s). Vor dem Umschalten werden frische
+eingestellte Wartezeit (standardmäßig 60 s). Reicht der Überschuss nicht für die aktuellen
+Phasen, sinkt der Strom sofort auf den kleinsten Wert (6 A); nur Stopp und Phasenwechsel warten,
+und erst am Ende der Wartezeit entscheidet sich, welcher von beiden folgt. Lässt die
+Netzbezugsgrenze auch den kleinsten Strom nicht zu, stoppt die Wallbox sofort. Vor dem Umschalten werden frische
 Nullleistungsmessungen nach Abschalten verlangt. Stromauflösung und maximaler
 Strom werden aus der Wallbox-Entität berücksichtigt; 0,1 A sind bei passender
 Geräte-Schrittweite möglich.
@@ -192,6 +195,24 @@ Bei 20 s Regelintervall, 5 kW geplantem Netzladen knapp über der freien Leistun
 gleichverteilt um ±300 W (±800 W) schwankenden Hauslast ändert sich die Ladeleistung so etwa
 23-mal (26-mal) pro Stunde statt etwa 45-mal (110-mal) ohne Haltezeit. Dafür bleibt nach
 einer Kürzung bis zu 5 Minuten Ladeleistung ungenutzt.
+
+Für Fahrzeuge beim Schnell- und Planladen gilt dieselbe Haltezeit (`vehicle_within_import_limit`):
+Kürzen, Stoppen und der Wechsel auf eine Phase wirken sofort. Hat die Grenze die Ladeleistung
+verändert, folgen Erhöhung und Neustart frühestens 300 s später und bleiben 300 W unter der Grenze
+(`VEHICLE_IMPORT_MARGIN_W`). Hat sie auf eine Phase gekürzt, kommen drei Phasen beim Schnell- und
+Planladen frühestens nach 15 Minuten zurück (`THREE_PHASES_HOLD_S`), weil jeder Wechsel das Laden
+unterbricht. Bei im Mittel 4,5 kW freier Leistung, 4,14 kW dreiphasiger Mindestleistung und einer um
+±800 W schwankenden Hauslast startet die Wallbox so in der Simulation etwa 12- bis 16-mal statt rund
+100-mal oder öfter pro Stunde. Dafür lädt das Auto nach einer einzelnen kurzen Lastspitze bis zu
+15 Minuten einphasig. Wurde das Fahrzeug nicht von der Grenze eingeschränkt, folgt es dem Plan ohne
+Haltezeit.
+
+Die Haltezeiten beginnen mit der Kürzung, beim Wechsel auf eine Phase also schon vor dem Umschalten.
+Maßgeblich ist die zuletzt befohlene Leistung, auch wenn die Wallbox ihre Freigabe erst später
+meldet. Ist auch ihr Leistungswert noch älter als der letzte Befehl, kürzt die Regelung das eigene
+Laden bis zu 90 s lang (`VEHICLE_READING_WAIT_S`) nicht, nur weil der Netzzähler es schon enthält;
+liegt der Netzbezug über der Grenze, kürzt sie sofort. Bei einer Wallbox, die nur ein- und
+ausschalten kann, zählt ihre volle Leistung, sobald der Plan sie einschaltet.
 
 ## Einspeisesperre bei negativem Preis
 
