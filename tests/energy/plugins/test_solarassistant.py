@@ -11,6 +11,7 @@ import pytest
 
 from custom_components.eos_energiezentrale.energy.control.drivers import BATTERY_DRIVERS
 from custom_components.eos_energiezentrale.energy.control.shadow import AreaAdapter, ShadowState
+from custom_components.eos_energiezentrale.energy.control.write_monitor import WriteMonitor
 from custom_components.eos_energiezentrale.energy.sdk import device_io
 from custom_components.eos_energiezentrale.energy.sdk.contracts import BatteryCommand, UnsupportedFeature
 from custom_components.eos_energiezentrale.energy.sdk.device_io import ScopedHardwareAdapter
@@ -207,12 +208,13 @@ def test_shadow_mode_records_what_would_be_written_remembers_nothing_and_does_no
     driver = BATTERY_DRIVERS['solarassistant'](scope, parameters())
     scope.bind(driver.ids.values())
     driver._clock = lambda: NOW
+    heard = driver.write_listener = Mock()
     for offset in (0, 1, 2):
         driver.apply(GRID, ha.states())
         state.close('battery', NOW + timedelta(seconds=offset), 'grid_charge')
     assert ha.writes == []
     assert driver._sent == {} and driver.unconfirmed == ()
-    assert driver.read_diagnostics['writes'] == {}, 'nothing is written, so nothing is counted'
+    heard.assert_not_called()  # Nothing is written, so nothing is counted.
     assert driver.read_diagnostics['voltage_source'] == 'measured', 'the same voltage as live, computed the same way'
     last = state.last('battery')
     assert last['writes'][entity('grid_charge')] == 'Enabled' and last['writes'][entity('grid_charge_point_3')] == 'on'
@@ -669,46 +671,52 @@ def test_a_changed_wanted_value_is_written_at_once_after_the_repeats_have_ended(
     assert rig.wrote()['max_charge_current'] == 80
 
 
-def test_the_writes_are_counted_per_setting_and_day_without_entity_ids():
+def watched(rig, directory):
+    """The write monitor listening to the plugin of ``rig``, with the clock of the rig."""
+    source = WriteMonitor(directory / 'writes.sqlite3', lambda: rig.now)
+    rig.driver.write_listener = source.watch('battery:primary', 'battery', None, rig.driver.info.identifier,
+                                             rig.driver.write_durability)
+    return source
+
+
+def test_the_write_monitor_hears_every_write_by_the_name_of_its_setting(tmp_path):
     rig = Rig()
+    source = watched(rig, tmp_path)
     set_voltage(rig, 51.0)
     rig.apply(BatteryCommand('limits', 3000, 3000))
     rig.apply(BatteryCommand('limits', 4000, 3000))
     rig.apply(GRID)
-    today = rig.driver.read_diagnostics['writes']['2026-11-08']
-    assert today['max_charge_current'] == 3 and today['max_discharge_current'] == 2 and today['grid_charge'] == 1
-    assert today['max_grid_charge_current'] == 2, 'to zero for the limits, then the grid current of the charge'
-    assert 'test_inverter' not in str(rig.driver.read_diagnostics)
-    # The next day counts anew; the last seven days stay.
-    for day in range(1, 10):
-        rig.at(minutes=day * 24 * 60)
-        rig.apply(BatteryCommand('limits', 3000 + 400 * day, 3000))
-    days = rig.driver.read_diagnostics['writes']
-    assert list(days) == [f'2026-11-{number}' for number in range(11, 18)] and days['2026-11-17']['max_charge_current'] == 1
+    counted = {setting: count for (_, setting), (count, _) in source.read()['hours'].items()}
+    assert counted['max_charge_current'] == 3 and counted['max_discharge_current'] == 2 and counted['grid_charge'] == 1
+    assert counted['max_grid_charge_current'] == 2, 'to zero for the limits, then the grid current of the charge'
+    assert not any('test_inverter' in setting for setting in counted)
+    assert 'writes' not in rig.driver.read_diagnostics, 'counted once, by the write monitor'
 
 
-def test_a_setting_written_too_often_in_a_day_is_logged_once_per_day(caplog):
+def test_a_current_that_flaps_all_day_is_logged_once_per_day(tmp_path, caplog):
     rig = Rig(current_step_a=1, current_step_percent=0)
+    watched(rig, tmp_path)
     set_voltage(rig, 51.0)
     caplog.set_level(logging.WARNING)
-    for index in range(60):
-        rig.apply(BatteryCommand('limits', 3500 if index % 2 else 3000, 0))
-    warnings = [record for record in caplog.records if 'written' in record.getMessage()]
-    assert len(warnings) == 1 and 'setting=max_charge_current' in warnings[0].getMessage()
-    assert 'test_inverter' not in warnings[0].getMessage()
+
+    def flap():
+        for index in range(60):
+            rig.apply(BatteryCommand('limits', 3500 if index % 2 else 3000, 0))
+        return [record.getMessage() for record in caplog.records if 'frequent_writes' in record.getMessage()]
+
+    warnings = flap()
+    assert len(warnings) == 1 and 'setting=max_charge_current' in warnings[0]
+    assert 'test_inverter' not in warnings[0]
     rig.at(minutes=24 * 60)
-    for index in range(60):
-        rig.apply(BatteryCommand('limits', 3500 if index % 2 else 3000, 0))
-    assert len([record for record in caplog.records if 'written' in record.getMessage()]) == 2
+    assert len(flap()) == 2
 
 
 def test_a_normal_day_costs_a_few_dozen_writes_not_hundreds():
-    rig, writes = normal_day()
+    _, writes = normal_day()
     # The same day cost 388 writes before saving (158 charge current, 131 discharge current, 93 grid charge
     # current, 6 for the night window and the release). Now only what the plan changes is written.
     assert sum(writes.values()) <= 60
     assert max(writes.values()) <= 24, 'a current is written about once an hour, as the plan changes'
-    assert not any(count > 48 for day in rig.driver.read_diagnostics['writes'].values() for count in day.values())
 
 
 # The battery voltage of a sensor that reports only when its value changes -------------------------------

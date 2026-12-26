@@ -1,4 +1,5 @@
 """Measured SoC and power reach the EOS measurement store, so EOS never plans from an assumed 0 %."""
+from collections import Counter
 from datetime import timedelta
 import json
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from custom_components.eos_energiezentrale.energy.sdk.contracts import BatteryRe
 from custom_components.eos_energiezentrale.energy.eos.measurements import (
     CALCULATING_TIMEOUT_S, KEYS_INTERVAL_S, SYNC_INTERVAL_S, MeasurementSync, Sample, device_samples,
 )
+from custom_components.eos_energiezentrale.energy.sdk.http import MAX_RESPONSE
 from custom_components.eos_energiezentrale.energy.sdk.issues import EOS_ISSUE_GRACE_S
 from custom_components.eos_energiezentrale.energy.views.status import view_state
 from helpers.common import NOW
@@ -28,6 +30,8 @@ class FakeEOS:
         self.writes = []
         self.key_reads = 0
         self.fail = None
+        self.refused = ()
+        self.silent = ()  # keys whose request always times out
         self.attempts = []
 
     def measurement_keys(self, timeout=None):
@@ -38,6 +42,10 @@ class FakeEOS:
         self.attempts.append(timeout)
         if self.fail:
             raise self.fail
+        if key in self.silent:
+            raise TimeoutError('hangs')
+        if key in self.refused:
+            raise ValueError('Antwort zu groß')
         self.writes.append((key, value, when))
 
 
@@ -95,6 +103,64 @@ def test_a_failing_eos_is_retried_after_one_interval_not_every_cycle():
     assert sync.sync(eos, [Sample('battery1-soc-factor', .6)], NOW, SYNC_INTERVAL_S) is True
 
 
+def test_a_refused_key_does_not_keep_the_others_from_eos():
+    eos, sync = FakeEOS(), MeasurementSync()
+    samples = [Sample('battery1-soc-factor', .6), Sample('ev1-soc-factor', .4)]
+    eos.refused = ('battery1-soc-factor',)
+    with pytest.raises(ValueError):
+        sync.sync(eos, samples, NOW, 0)
+    assert eos.writes == [('ev1-soc-factor', .4, NOW)]
+    # The refused value follows with the next attempt.
+    eos.refused = ()
+    sync.sync(eos, samples, NOW, SYNC_INTERVAL_S)
+    assert ('battery1-soc-factor', .6, NOW) in eos.writes
+
+
+def test_a_refused_key_waits_alone_while_a_soc_step_still_goes_at_once():
+    eos, sync = FakeEOS(), MeasurementSync()
+    eos.refused = ('battery1-charge-power-w',)
+    with pytest.raises(ValueError):
+        sync.sync(eos, [Sample('battery1-soc-factor', .6), Sample('battery1-charge-power-w', 1500)], NOW, 0)
+    eos.writes.clear()
+    stepped = [Sample('battery1-soc-factor', .62), Sample('battery1-charge-power-w', 1500)]
+    # Nothing is done yet: the refusal stays a notice.
+    assert sync.sync(eos, stepped, NOW, 5) is None
+    assert eos.writes == [('battery1-soc-factor', .62, NOW)]
+    assert len(eos.attempts) == 3  # The refused key was not asked again.
+    eos.refused = ()
+    assert sync.sync(eos, stepped, NOW, SYNC_INTERVAL_S) is True
+    assert [key for key, *_ in eos.writes] == ['battery1-soc-factor', 'battery1-charge-power-w']
+
+
+@pytest.mark.parametrize('error', [TimeoutError('hangs'), URLError(ConnectionRefusedError())])
+def test_an_eos_that_does_not_answer_is_asked_once_not_once_per_value(error):
+    eos, sync = FakeEOS(), MeasurementSync()
+    eos.fail = error
+    with pytest.raises(type(error)):
+        sync.sync(eos, device_samples('battery1', soc=60, charge_w=1500, discharge_w=0), NOW, 0)
+    assert len(eos.attempts) == 1
+
+
+@pytest.mark.parametrize('silent', [('battery1-soc-factor',), ('battery1-soc-factor', 'battery1-charge-power-w')])
+def test_a_key_eos_never_answers_in_time_does_not_keep_the_others_from_eos(silent):
+    eos, sync = FakeEOS(), MeasurementSync()
+    eos.silent = silent
+    samples = device_samples('battery1', soc=60, charge_w=1500, discharge_w=0) + device_samples('ev1', soc=40, charge_w=0)
+    for clock in range(0, 600, 10):
+        try:
+            sync.sync(eos, samples, NOW, clock)
+        except TimeoutError:
+            pass
+    # Ten attempts, each ended by one request without an answer; each silent key costs the others one of them.
+    assert len(eos.attempts) - len(eos.writes) == 10
+    assert Counter(key for key, *_ in eos.writes) == {
+        sample.key: 10 - len(silent) for sample in samples if sample.key not in silent}
+    eos.silent = ()
+    eos.writes.clear()
+    assert sync.sync(eos, samples, NOW, 600) is True
+    assert {key for key, *_ in eos.writes} == {sample.key for sample in samples}
+
+
 @pytest.mark.parametrize('error', [TimeoutError('busy'), URLError(TimeoutError('busy'))])
 def test_a_timeout_while_eos_calculates_postpones_the_values_until_the_run_ends(error):
     eos, sync = FakeEOS(), MeasurementSync()
@@ -143,7 +209,8 @@ class MeasurementServer(FixtureHandler):
         if self.path == '/v1/measurement/keys' and self.server.keys is not None:
             payload = self.server.keys
         elif self.path.startswith('/v1/measurement/value?') and self.command == 'PUT':
-            payload = {'data': {}, 'dtype': 'float64', 'tz': 'UTC'}
+            # EOS answers with the whole stored series of the key: more than the client accepts after months.
+            payload = {'data': {str(index): .5 for index in range(MAX_RESPONSE // 10)}, 'dtype': 'float64', 'tz': 'UTC'}
         else:
             self.send_error(404)
             return

@@ -10,12 +10,13 @@ import json
 import os
 import re
 from time import monotonic
-from urllib.parse import urlencode, urlsplit
+from urllib.error import URLError
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, ProxyHandler, build_opener
 
 from ..sdk import (
     HardwareAPIError, NoRedirect, PluginField, PluginInfo, RequestDeadline, WallboxDriver,
-    WallboxFeatures, WallboxReading, base_url, bounded,
+    WallboxFeatures, WallboxReading, base_url, bounded, report_write,
 )
 
 
@@ -72,9 +73,11 @@ class NRGkickLocal(WallboxDriver):
                 raise NRGkickAPIError("NRGkick API credential is unavailable",reason='credential_unavailable',fields=('password_env',))
             token = base64.b64encode(f"{self.username}:{secret}".encode()).decode("ascii")
             headers["Authorization"] = "Basic " + token
+        started = []
         def exchange():
             if self.opener is None:
                 self.opener = build_opener(ProxyHandler({}), NoRedirect())
+            started.append(True)
             with self.opener.open(Request(self.url + path, headers=headers), timeout=3) as response:
                 return response.read(262145)
         try:
@@ -85,9 +88,24 @@ class NRGkickLocal(WallboxDriver):
             result = json.loads(raw)
             if not isinstance(result, dict):
                 raise ValueError("Expected JSON object")
+            if path.startswith("/control?"):
+                report_write(self._report_settings, path)
             return result
-        except (OSError, HTTPException, ValueError, TypeError):
+        except (OSError, HTTPException, ValueError, TypeError) as error:
+            # Sent, and not refused before it could arrive: the box may have acted on it.
+            if path.startswith("/control?") and started and not isinstance(error, URLError):
+                report_write(self._report_settings, path)
             raise NRGkickAPIError("NRGkick local API request failed") from None
+
+    def _report_settings(self, path):
+        """Tell the write monitor which settings a control request sent."""
+        for key, value in parse_qsl(urlsplit(path).query):
+            if key == "charge_pause":
+                self.written("enable", value == "0")
+            elif key == "current_set":
+                self.written("current", float(value))
+            elif key == "phase_count":
+                self.written("phases", int(value))
 
     def _control(self):
         control = self._request("/control")

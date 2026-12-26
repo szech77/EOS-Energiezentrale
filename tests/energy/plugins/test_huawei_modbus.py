@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from custom_components.eos_energiezentrale.energy.control.devices import DeviceSite
 from custom_components.eos_energiezentrale.energy.plugins._transport import modbus_tcp as _modbus_tcp
 from custom_components.eos_energiezentrale.energy.plugins._transport.modbus_tcp import ModbusError
 from custom_components.eos_energiezentrale.energy.sdk.contracts import UnsupportedFeature
@@ -70,6 +71,26 @@ def test_house_total_tolerates_skew_between_inverter_and_meter_reads(ac,house):
         assert (problem is None) if house is not None else problem['reason']=='out_of_range'
 
 
+@pytest.mark.parametrize('ac,house',[(-1100,100),(-1201,0),(-1400,0),(-1401,None)])
+def test_the_device_list_tolerates_the_same_skew(ac,house):
+    with huawei() as (_,server,params):
+        site=DeviceSite(None,[{'id':'huawei','name':'Huawei','kind':'battery','plugin':'huawei_modbus','parameters':params,
+                               'capacity_wh':10000,'charge_w':5000,'discharge_w':5000,'grid_source':True}])
+        put32(server,32080,ac)  # Grid import 1200 W.
+        assert site.read({},NOW).measurements['house_total'].value==house
+
+
+def test_closing_the_device_list_ends_the_connection():
+    with huawei() as (_,_server,params):
+        site=DeviceSite(None,[{'id':'huawei','name':'Huawei','kind':'battery','plugin':'huawei_modbus','parameters':params,
+                               'capacity_wh':10000,'charge_w':5000,'discharge_w':5000,'grid_source':True}])
+        site.read({},NOW)
+        client=site.batteries[0][1].client
+        assert client.connected
+        site.close()
+        assert not client.connected
+
+
 def test_offline_meter_hides_grid_and_house_but_keeps_battery():
     with huawei() as (driver,server,_):
         server.registers[37100]=0
@@ -89,7 +110,6 @@ def test_rejected_meter_request_is_a_partial_failure():
 
 
 def test_device_site_reads_huawei_as_grid_source():
-    from custom_components.eos_energiezentrale.energy.control.devices import DeviceSite
     with huawei() as (_,_server,params):
         site=DeviceSite(None,[{'id':'huawei','name':'Huawei','kind':'battery','plugin':'huawei_modbus',
             'parameters':params,'charge_w':5000,'discharge_w':4500,'capacity_wh':10000,'grid_source':True}])

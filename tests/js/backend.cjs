@@ -77,6 +77,33 @@ elif op=='profileRequests':
     for item in args['data']:
         try: validated(item);result.append(True)
         except ValueError: result.append(False)
+elif op=='writes':
+    import tempfile
+    from datetime import timedelta
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+    from custom_components.eos_energiezentrale.energy.control.write_monitor import WriteMonitor
+    from custom_components.eos_energiezentrale.energy.sdk.contracts import WriteDurability
+    from custom_components.eos_energiezentrale.energy.views.writes import report_request,write_report
+    zone=ZoneInfo('Europe/Berlin');result=[]
+    # One call answers every request of a test file: {site: {devices, commands, requests}}.
+    for name,data in args['data'].items():
+        with tempfile.TemporaryDirectory() as directory:
+            moment=[now]
+            monitor=WriteMonitor(Path(directory)/'writes.sqlite3',lambda: moment[0])
+            listeners={}
+            for device in data.get('devices',[]):
+                moment[0]=now-timedelta(days=device.get('days_ago',0))
+                figure=device.get('durability')
+                durability=WriteDurability(**{**figure,'volatile':frozenset(figure.get('volatile',[]))}) if figure else None
+                listeners[device['key']]=monitor.watch(device['key'],device['key'].split(':')[0],device.get('name'),None,durability)
+            for command in data.get('commands',[]):
+                moment[0]=now-timedelta(hours=command.get('hours_ago',0))
+                listeners[command['device']](command['setting'],command['value'])
+            moment[0]=now
+            for values in data['requests']:
+                _,_,wanted=report_request(values,now,zone)
+                result.append([name,values,write_report(monitor.read(lambda keys,totals: wanted),values,now,zone)])
 else: raise ValueError('Unknown test operation')
 print(json.dumps(result,allow_nan=False))`;
 const cache=new Map();

@@ -188,11 +188,11 @@ export function createUsageText(host: Host, zone: () => string | undefined, vehi
       // The forecast covers only the rest of the period; EOS plans about two days ahead.
       const forecast = report?.pv_forecast
       const more = forecast && !forecast.complete && forecast.kwh > 0 ? t('usage.pv_forecast_partial') : ''
-      const perDayPv = balance && balance.base_days > 1 && period !== 'day' ? balance.pv_kwh / balance.base_days : null
+      const average = view?.facts?.find(item => item.id === 'pv_per_day')?.kwh
       return {
         lead: balance ? t('usage.lead_pv', { energy: energy(balance.pv_kwh), share: percent(balance.self_consumption_percent) }) : '',
         kpis: [
-          card(t('usage.pv_produced'), energyOr(balance?.pv_kwh), perDay(perDayPv)),
+          card(t('usage.pv_produced'), energyOr(balance?.pv_kwh), isNumber(average) ? t('usage.per_day', { energy: energy(average) }) : t('billing.observed')),
           card(t('usage.self_consumption'), percent(balance?.self_consumption_percent), t('usage.self_consumption_note')),
           card(t('usage.feed_in'), energyOr(balance?.export_kwh), feedContext),
           card(t('usage.pv_forecast'), forecast ? energy(forecast.kwh) : '—', [t('usage.pv_forecast_note'), more].filter(Boolean).join(' ')),

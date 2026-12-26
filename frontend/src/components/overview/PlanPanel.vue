@@ -5,11 +5,12 @@ import { useOverviewStore } from '@/stores/overview'
 import { consumerEnabled } from '@/utils/devicePage'
 import { createFormat } from '@/utils/format'
 import { costRows } from '@/utils/planValue'
-import { PLAN_DEFAULT, type BandSegment, type PlanRange } from '@/utils/planOverview'
+import { type BandSegment, type PlanRange } from '@/utils/planOverview'
 
 /**
  * "What happens when?": the grid price and one band per device (storage, vehicles, heat pump, appliances) on
- * a common time axis, for the next 24 hours or the range the viewer chooses, and the collapsible list of what
+ * a common time axis, for the next 24 hours (12 when the plan ends
+ * within them) or the range the viewer chooses, and the collapsible list of what
  * happens next. The bands show at once; the heat pump, the prices and the outlook join when the forecast
  * overview of EOS arrives (it takes a while), and without it the panel shows what the snapshot holds. A folded
  * list below says what the objective of the plan is made of, once EOS has delivered its parts.
@@ -31,8 +32,7 @@ onBeforeUnmount(() => observer?.disconnect())
 
 const overview = computed(() => forecast.data.value?.overview ?? null)
 const offered = computed(() => plan.ranges(snapshot.value, now.value, overview.value))
-// A range the plan does not offer falls back to the longest shorter one, and to the usual 24 hours.
-const range = computed(() => [...offered.value].reverse().find(hours => hours <= planRange.value) ?? PLAN_DEFAULT)
+const range = computed(() => plan.rangeOf(snapshot.value, now.value, overview.value, planRange.value))
 const view = computed(() => plan.bands(snapshot.value, now.value, width.value, range.value, overview.value))
 // Only a plan that holds something to switch has ranges to choose from.
 const ranges = computed(() => (view.value?.valid ? offered.value : []))

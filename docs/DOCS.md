@@ -59,9 +59,8 @@ Wie die Regelung mit dem Plugin arbeitet:
   `current_step_a` (Vorgabe 2 A) oder `current_step_percent` (Vorgabe 5 %) des Sollwerts vom
   gemeldeten abweicht, je nachdem, was größer ist; eine schwankende Batteriespannung schreibt ihn
   nicht in jedem Zyklus neu. 0 A, das Maximum (auch bei der Rückgabe) und der Strom, den eine
-  Stützentladung braucht, werden immer sofort und genau geschrieben. Die Diagnose zählt die
-  Schreibvorgänge je Einstellung und Tag (sieben Tage, ohne Entitäten); mehr als 48 an einem Tag
-  schreibt einmal eine Warnung ins Log. Die Spannung für die Umrechnung gilt `voltage_max_age_s`
+  Stützentladung braucht, werden immer sofort und genau geschrieben. Die Befehle zählt die Seite
+  [Schreibbefehle](#schreibbefehle-zählen). Die Spannung für die Umrechnung gilt `voltage_max_age_s`
   (Vorgabe 30 min) als aktuell; danach, bei `unavailable` oder `unknown` rechnet das Plugin mit der
   zuletzt gemessenen weiter (bis zu sieben Tage), die Nennspannung nur bis zur ersten Messung.
   Details in [PLUGINS.md](PLUGINS.md#schreibvorgänge-sparen).
@@ -280,6 +279,45 @@ Eigene Daten liegen unter `.storage/eos_energiezentrale/<config-entry-id>/`.
 Sie werden bei Updates nicht aus dem HACS-Codeverzeichnis überschrieben und sind
 Teil einer vollständigen HA-Konfigurationssicherung. Beim Entfernen der Integration
 bleiben sie zur Wiederherstellung erhalten.
+
+## Schreibbefehle zählen
+
+Die Seite **Schreibbefehle** (`#writes`) zeigt, wie oft die Integration Einstellungen an Geräte
+schickt. Der Zähler beobachtet nur: Er ändert weder, was geschrieben wird, noch wann. Ein Fehler
+beim Zählen oder Speichern wird protokolliert (`write_monitor …`) und erreicht keinen Befehl.
+
+Was zählt: ein Befehl, den das Gerät bestätigt hat oder erreicht haben kann (auch bei ausbleibender
+Antwort). Abgelehnte oder nie gesendete Befehle und alles im Probebetrieb zählen nicht. Erfasst sind
+die Wege über Home-Assistant-Entitäten, Modbus TCP (Deye, Huawei, Victron, Fronius), go-e und
+NRGkick über ihre lokale API, OCPP (Ladeprofil, Ladestart, Messwert-Einstellungen; nie die
+RFID-Kennung) und die Befehle an Haushaltsgeräte.
+
+Nicht erfasst: Änderungen durch andere Programme, die App des Herstellers, Automationen oder
+SolarAssistant selbst, das Schreiben nach EOS (kein Gerät) sowie Plugins mit eigenem Transport, die
+`written` nicht aufrufen. Ruft Home Assistant einen Dienst für eine nicht verfügbare Entität auf,
+ohne einen Fehler zu melden, wird der Befehl mitgezählt.
+
+Wird eine Einstellung eines Speichers oder Wechselrichters an einem Tag (Ortszeit) öfter als 48 Mal
+befohlen, steht einmal je Einstellung und Tag eine Warnung im Log (`write_monitor frequent_writes`).
+Ein stündlicher Planwechsel erzeugt höchstens 24, mehr deutet auf flatternde Werte oder einen Wert,
+der nicht ankommt. Keine Warnung gibt es für Wallboxen, Haushaltsgeräte und Einstellungen, die das
+Gerät nur im Arbeitsspeicher hält. Dieser Zähler steht nur im Arbeitsspeicher und beginnt nach einem
+Neustart neu.
+
+Gespeichert werden Stundensummen (Stunde in UTC, Gerät, Einstellung, Anzahl, davon mit geändertem
+Wert) für 400 Tage und die letzten 100 Befehle mit Wert, in `writes.sqlite3` im Datenverzeichnis der
+Integration. Geschrieben wird höchstens einmal pro Minute und beim Entladen. Ist die Datei gesperrt,
+wird später erneut gespeichert; ist sie beschädigt, ruht nur der Zähler, bis die Integration neu
+geladen wird (Datei dann von Hand entfernen oder wiederherstellen). Nach einem Neustart gilt der erste
+Befehl je Einstellung als geändert.
+
+Die Hochrechnung pro Jahr verwendet die vollen Tage der letzten 30 Tage; der angebrochene erste Tag
+und heute zählen nicht. Eine Haltbarkeit erscheint nur, wo ein Hersteller eine Zahl nennt: Deye nennt
+für über Modbus geschriebene Einstellungen 1.000.000 Zyklen je Einstellung
+([Auskunft des Deye-Supports](https://akkudoktor.net/t/43283)), nur ein geänderter Wert kostet einen.
+Bei `solarassistant` ist das als Angabe von Deye gekennzeichnet, weil dort auch andere Wechselrichter
+angeschlossen sein können. Die Diagnosedatei enthält die Summen je nummeriertem Gerät ohne Namen und
+Werte.
 
 ## Sprache
 

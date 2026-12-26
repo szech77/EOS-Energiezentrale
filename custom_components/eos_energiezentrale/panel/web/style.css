@@ -892,3 +892,36 @@
 #eos-energy-design .pe-physics {margin:0;}
 #eos-energy-design .pe-physics small {display:block;}
 #eos-energy-design .pe-place {align-items:center;}
+/* Write monitor (#writes): device choice, chart, table per setting and the latest commands. */
+#eos-energy-design .write-device {display:flex;align-items:center;gap:8px;color:var(--dim);font-size:13px;}
+#eos-energy-design .write-device select {width:auto;max-width:min(60vw,340px);}
+#eos-energy-design #writes .lead {margin:4px 0;color:var(--dim);}
+#eos-energy-design #writes .period {margin-top:12px;}
+#eos-energy-design #writes .kpis {grid-template-columns:repeat(4,minmax(0,1fr));}
+#eos-energy-design #writes .plan-panel {margin-top:14px;}
+#eos-energy-design #writes summary {cursor:pointer;padding:8px 0;min-height:36px;font-weight:600;}
+#eos-energy-design .write-alert {border:1px solid var(--heat);border-radius:8px;padding:8px 10px;color:var(--heat);}
+#eos-energy-design .write-hint {white-space:pre-line;}
+#eos-energy-design .write-scroll {overflow-x:auto;}
+#eos-energy-design .write-table {width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums;}
+#eos-energy-design .write-table th,#eos-energy-design .write-table td {padding:8px 7px;text-align:right;border-top:1px solid var(--edge);vertical-align:top;white-space:nowrap;}
+#eos-energy-design .write-table thead th {border-top:0;color:var(--dim);font-size:12px;font-weight:400;white-space:normal;}
+#eos-energy-design .write-table tbody th {text-align:left;font-weight:600;white-space:normal;min-width:11em;}
+#eos-energy-design .write-table th:first-child,#eos-energy-design .write-table td:first-child {text-align:left;}
+#eos-energy-design .write-table .write-life {text-align:left;white-space:normal;min-width:17em;}
+#eos-energy-design .write-life span {display:block;}
+#eos-energy-design .write-life span + span {color:var(--dim);font-size:12px;}
+/* The latest commands are words; only the value in the last column is a number. */
+#eos-energy-design .write-table.commands th:not(:last-child),#eos-energy-design .write-table.commands td:not(:last-child) {text-align:left;}
+@media(max-width:700px){
+  #eos-energy-design #writes .kpis {grid-template-columns:repeat(2,minmax(0,1fr));}
+  /* One card per setting instead of a table that has to be pushed sideways. The headings stay for screen readers. */
+  #eos-energy-design .write-table.settings thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+  #eos-energy-design .write-table.settings,#eos-energy-design .write-table.settings tbody,#eos-energy-design .write-table.settings tr,#eos-energy-design .write-table.settings th,#eos-energy-design .write-table.settings td {display:block;}
+  #eos-energy-design .write-table.settings tr {border-top:1px solid var(--edge);padding:8px 0;}
+  #eos-energy-design .write-table.settings th,#eos-energy-design .write-table.settings td {border-top:0;padding:2px 0;}
+  #eos-energy-design .write-table.settings td.num {display:flex;justify-content:space-between;gap:12px;}
+  #eos-energy-design .write-table.settings td.num::before {content:attr(data-label);color:var(--dim);white-space:normal;text-align:left;}
+  #eos-energy-design .write-table.settings .write-life {min-width:0;padding-top:6px;}
+  #eos-energy-design .write-table.commands th,#eos-energy-design .write-table.commands td {white-space:normal;padding:8px 4px;font-size:12.5px;}
+}

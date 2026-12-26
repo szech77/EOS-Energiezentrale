@@ -137,7 +137,8 @@ def base_url(value):
     return value.rstrip("/")
 
 
-def request(url, *, method="GET", payload=None, headers=None, timeout=None):
+def request(url, *, method="GET", payload=None, headers=None, timeout=None, discard=False):
+    """Send a request and return its JSON answer; ``discard`` only waits for the status, leaves the body unread and returns None."""
     headers = {"Accept": "application/json", **(headers or {})}
     data = None
     if payload is not None:
@@ -160,7 +161,7 @@ def request(url, *, method="GET", payload=None, headers=None, timeout=None):
     try:
         def exchange():
             with OPENER.open(Request(url, data=data, headers=headers, method=method), timeout=timeout) as response:
-                return response.read(MAX_RESPONSE + 1)
+                return b'null' if discard else response.read(MAX_RESPONSE + 1)
         # A longer inactivity timeout (EOS) extends the total time for connect and response.
         body = backend_deadline(url).run(exchange, BACKEND_DEADLINE_S + 2 * max(0, timeout - BACKEND_TIMEOUT_S))
         if len(body) > MAX_RESPONSE:

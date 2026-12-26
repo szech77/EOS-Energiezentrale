@@ -1,7 +1,8 @@
 """Shadow mode (Probebetrieb) in Home Assistant: sensor per area, panel request and diagnostics."""
 import importlib
 import json
-from threading import RLock
+from threading import Event, RLock, Thread
+from time import monotonic
 from unittest.mock import AsyncMock, Mock
 
 from homeassistant.const import EntityCategory
@@ -139,6 +140,35 @@ class ShadowDisplay(HomeAssistantCase):
         app.shadow_view.return_value = None
         await self.poll(coordinator)
         assert (await async_get_config_entry_diagnostics(self.hass, self.entry))['shadow'] == {}
+
+    async def test_the_event_loop_never_waits_for_the_controller_lock(self):
+        coordinator, app = self.controller()
+        await self.poll(coordinator)
+        self.entry.runtime_data = coordinator
+        held, release = Event(), Event()
+
+        def cycle():
+            with app.lock:
+                held.set()
+                release.wait(10)
+        worker = Thread(target=cycle)
+        worker.start()
+        try:
+            assert held.wait(5)
+            # Only a free event loop can run this and end the cycle the diagnostics wait for.
+            self.hass.loop.call_later(.05, release.set)
+            started = monotonic()
+            assert (await async_get_config_entry_diagnostics(self.hass, self.entry))['shadow']
+            assert monotonic() - started < 5
+        finally:
+            release.set()
+            worker.join()
+
+    async def test_an_entry_that_failed_to_load_still_gives_diagnostics(self):
+        result = await async_get_config_entry_diagnostics(self.hass, self.entry)
+        assert result['loaded'] is False
+        assert (result['battery_type'], result['wallbox_type']) == (self.entry.data['battery_type'], self.entry.data['wallbox_type'])
+        json.dumps(result)
 
 
 def test_the_diagnostics_list_the_starts_recorded_for_appliances_without_entity_names():

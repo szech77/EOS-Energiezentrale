@@ -68,6 +68,11 @@ def test_immediate_charging_uses_full_power_and_forecast_pv_surplus():
     ({'armed': False}, 'read_only'),
     ({'errors': {'wallbox': 'TimeoutError'}}, 'suspended'),
     ({'settings': {'fast': True}}, 'overridden'),
+    ({'settings': {'fast': True, 'target_soc': 41}}, 'overridden'),
+    # Fast charging has its own target; the plan's target of 80 % does not extend it.
+    ({'settings': {'fast': True, 'target_soc': 40}}, 'fast_reached'),
+    ({'settings': {'fast': False, 'target_soc': 40}}, 'active'),
+    ({'live': {'car_soc': None, 'car_connected': True}, 'settings': {'fast': True, 'target_soc': 40}}, 'overridden'),
     ({'live': {'car_soc': 40, 'car_connected': False}}, 'disconnected'),
     ({'live': {'car_soc': 80, 'car_connected': True}}, 'reached'),
     ({'vehicle_forecast_source': 'constant'}, 'no_plan'),
@@ -216,3 +221,24 @@ def test_battery_control_alone_leaves_the_vehicle_plan_display_only(fast):
     assert charge_plan(data(plan_rows(), control=control, settings={'fast': fast}), NOW, 8.)['state'] == 'read_only'
     control['vehicle']['enabled'] = True
     assert charge_plan(data(plan_rows(), control=control), NOW, 8.)['state'] == 'active'
+
+
+def test_the_goal_is_missed_only_when_the_forecast_reaches_the_departure():
+    def state(forecast, hours=8, **values):
+        return charge_plan(data(forecast, charge_departure=(NOW + timedelta(hours=hours)).isoformat(), **values), NOW)['goal_state']
+    idle = [row(hours, 0, 40) for hours in range(48)]
+    assert state(plan_rows()) == 'reached'
+    assert state(idle, 24) == 'missed'
+    assert state(idle, 47.5) == 'missed'
+    assert state(idle, 120) == 'unknown'
+    # The last charge before the departure reaches the goal, also without a row that starts there.
+    assert state([row(0, 11000, 60)], 1) == 'reached'
+    assert state([row(0, 11000, 60)], 2) == 'reached'
+    assert state([row(0, 11000, 50)], 2) == 'unknown'
+    assert charge_plan(data(idle, charge_departure=None), NOW)['goal_state'] is None
+
+
+@pytest.mark.parametrize('watts,expected', [(None, False), (70, False), (100, True), (3700, True)])
+def test_every_page_uses_the_same_charging_state(watts, expected):
+    plan = charge_plan(data(plan_rows(), live={'car': watts, 'car_soc': 40, 'car_connected': True}), NOW)
+    assert plan['charging'] is expected

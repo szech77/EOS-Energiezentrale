@@ -7,12 +7,19 @@ import re
 
 from ..sdk.contracts import BatteryDriver, BatteryFeatures, BatteryReading, PluginInfo, Measurement
 from ..sdk.contracts import BatteryCommand
+from ..sdk.failures import GridChargeUnavailable
 from .drivers import BATTERY_DRIVERS, INVERTER_DRIVERS
 from .plugin_registry import describe
+from ..sdk.measurements import house_consumption
 from ..sdk.parameters import parameters
 from ..sdk.sanitiser import bounded
 from ..sdk.storage_pool import distribute, total
 from ..sdk.power_supply import aggregate_supply
+
+
+class DuplicateDevice(ValueError):
+    """Two configured devices have the same address, port and unit."""
+
 
 REGISTRIES = {'battery': BATTERY_DRIVERS, 'inverter': INVERTER_DRIVERS}
 
@@ -39,6 +46,23 @@ def device_rows(options):
                      **({'capacity_wh':settings['capacity_wh'],'charge_w':options['battery_charge_w'],
                          'discharge_w':options['battery_discharge_w']} if battery else {}), 'grid_source':False})
     return rows
+
+
+def close_all(drivers):
+    """Call ``close`` on every device that has one; a failing one must not leave the others open.
+
+    The first error is raised after all of them were tried."""
+    errors=[]
+    for driver in drivers:
+        close=getattr(driver,'close',None)
+        if close is None:
+            continue
+        try:
+            close()
+        except Exception as error:
+            errors.append(error)
+    if errors:
+        raise errors[0]
 
 
 class DeviceSite(BatteryDriver):
@@ -77,7 +101,7 @@ class DeviceSite(BatteryDriver):
             entities|=assigned
             key=getattr(driver,'device_key',None)
             if key is not None:
-                if key in endpoints: raise ValueError('Duplicate physical device')
+                if key in endpoints: raise DuplicateDevice('Duplicate physical device')
                 endpoints.add(key)
             if row.get('grid_source') and 'grid' not in driver.measurement_keys:
                 raise ValueError('Device does not provide grid power')
@@ -179,7 +203,7 @@ class DeviceSite(BatteryDriver):
                     extra['house_total'],stamps['house_total']=measurement.value,measurement.sample
                 else:
                     ac=total(values('inverter_ac'));grid=extra['grid']
-                    extra['house_total']=bounded(ac+grid,0,1000000) if ac is not None and grid is not None else None
+                    extra['house_total']=house_consumption(ac,grid)
                     ac_time=sample_time('inverter_ac')
                     stamps['house_total']=min(ac_time,stamps['grid']) if ac_time and stamps['grid'] else None
         def battery_time(key):
@@ -198,6 +222,7 @@ class DeviceSite(BatteryDriver):
                                         discharge_w=min(command.discharge_w,row['discharge_w'])),states)
         if command.min_soc is None or command.max_soc is None:
             raise ValueError('Storage group requires individual SoC bounds')
+        refused=False
         try:
             now=datetime.now(timezone.utc)
             readings=[driver.read(states,now) for _,driver in self.batteries]
@@ -230,6 +255,9 @@ class DeviceSite(BatteryDriver):
                 net_demand_w=command.net_demand_w*outgoing[index]/sum(outgoing)
                     if command.net_demand_w is not None and command.net_demand_w>0 and outgoing[index]
                     else command.net_demand_w) for index in range(len(self.batteries))]
+            refused=any(share.mode=='grid_charge' and not driver.grid_charge_available
+                        for share,(_,driver) in zip(shares,self.batteries))
+            if refused: raise GridChargeUnavailable('A storage of the group cannot charge from the grid')
             assigned=[(share.mode,share.charge_w>0,share.discharge_w>0) for share in shares]
             previous,self.assigned=self.assigned,None
             if previous is None or [share[0] for share in previous]!=assigned:
@@ -247,9 +275,15 @@ class DeviceSite(BatteryDriver):
                 self.batteries[index][1].apply(shares[index],states)
             self.assigned=[(key,share.charge_w+share.discharge_w) for key,share in zip(assigned,shares)]
         except Exception:
-            try: self._release(states)
-            except (OSError,ValueError,RuntimeError): pass
+            # Refused before anything was sent: the last command stays in effect until control holds the
+            # charge instead. A release would let every storage discharge in between, in each cycle.
+            if not refused:
+                try: self._release(states)
+                except (OSError,ValueError,RuntimeError): pass
             raise
+
+    def close(self):
+        close_all(driver for _,driver in self.devices)
 
     def _release(self,states):
         self.assigned=None

@@ -26,6 +26,10 @@ const factor = computed(() => {
     <div class="charge-plans">
       <GoalItem v-for="row in draft.rows.value" :id="row.id" :key="row.id" :factor="factor" />
     </div>
+    <p v-if="draft.conflict.value" class="field-error" role="alert">
+      {{ host.t('plans.conflict') }}
+      <button type="button" class="btn" data-goals-reload @click="draft.reload()">{{ host.t('plans.reload') }}</button>
+    </p>
     <div class="form-footer">
       <button type="submit" class="save">{{ host.t('settings.save') }}</button>
       <output id="vehicle-saved" role="status">{{ draft.status.value }}</output>

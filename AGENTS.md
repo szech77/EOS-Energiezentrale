@@ -128,8 +128,11 @@ Referenzen: [Dependabot-Konfiguration](https://docs.github.com/en/code-security/
   Die Schwärzung sensibler Inhalte in SARIF-Berichten erhalten.
 - Pflichtprüfungen, Scanner und deren Fehlerauswertung nicht abschwächen, um
   einen grünen Status zu erreichen. Bekannte Advisories von `pip-audit`/`npm audit`
-  nimmt nur ein Freigeber über das Environment `dependency-findings` an, pro Lauf
-  oder durch Schließen des Code-Scanning-Alerts als `mitigated`/`false positive`
+  und ein Ausfall dieser beiden Audits sind in der CI nur Warnungen: bei jedem PR die
+  Zusammenfassung von **Source security** prüfen und neue Advisories oder einen
+  unvollständigen Audit in der Übergabe nennen. Vor einem Release nimmt sie nur ein
+  Freigeber über das Environment `dependency-findings` an, pro Release oder (nur Advisories)
+  durch Schließen des Code-Scanning-Alerts als `mitigated`/`false positive`
   (siehe `docs/CI.md`); Agents erteilen diese Freigabe nicht, schließen keine
   Alerts und tragen keine Ausnahmen ein. Begrenzte Workflow-Berechtigungen und
   `persist-credentials: false` erhalten. Fremden PR-Code nicht mit privilegierten

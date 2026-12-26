@@ -8,11 +8,15 @@ import ipaddress
 from math import trunc
 from datetime import datetime,timezone
 
-from ._transport.modbus_tcp import ModbusTCP, ModbusError, checked_host
+from ._transport.modbus_tcp import ModbusTCP, ModbusError, checked_host, register_value
 from ..sdk import (
     BatteryDriver, BatteryFeatures, BatteryReading, InverterDriver, InverterReading, Measurement,
-    PluginField, PluginInfo, PluginParameterError, bounded, parameters, plugin_operation,
+    PluginField, PluginInfo, PluginParameterError, WriteDurability, bounded, parameters, plugin_operation,
 )
+
+# Settings the plugin writes (remote control, registers 1100-1115). Deye keeps them in RAM; its support
+# names 1,000,000 cycles per setting for the settings written to EEPROM.
+SETTINGS={1100:'remote_mode',1101:'remote_timeout',1104:'remote_side',1105:'remote_strategy',1109:'remote_power'}
 
 
 CONNECTION = (
@@ -145,6 +149,8 @@ class DeyeModbus(BatteryDriver):
     )
     uses_dispatch_context=True
     ids=dict.fromkeys(('soc','charge_power','discharge_power','mode'),'')
+    write_durability=WriteDurability(cycles=1_000_000,maker='Deye',source_url='https://akkudoktor.net/t/43283',
+                                     volatile=frozenset(SETTINGS.values()))
 
     def __init__(self,ha,params):
         values=parameters(self.configuration,params)
@@ -153,6 +159,7 @@ class DeyeModbus(BatteryDriver):
         self.read_diagnostics=self.connection.diagnostics
         self._source_problems=self.connection.problems
         self.client=self.connection.client
+        self.client.on_write=self._written_register
         self.enabled=values['remote_control']
         self.minimum,self.maximum=values['minimum_soc'],values['maximum_soc']
         if not 0<=self.minimum<self.maximum<=100:
@@ -164,9 +171,17 @@ class DeyeModbus(BatteryDriver):
         self.owns_remote=False
         self.expected=None
 
+    def _written_register(self,address,words):
+        value=register_value(words)
+        if address==1109: value=f'{value/10:g} %'  # 0.1 % of the rated power.
+        self.written(SETTINGS.get(address,f'register_{address}'),value)
+
     @property
     def device_key(self):
         return self.connection.device_key
+
+    def close(self):
+        self.connection.client.close()
 
     def _read(self,states,now):
         soc,power,measurements=self.connection.read(now)
@@ -264,6 +279,9 @@ class DeyeInverter(InverterDriver):
     @property
     def device_key(self):
         return self.connection.device_key
+
+    def close(self):
+        self.connection.client.close()
 
     def _read(self,states,now):
         return InverterReading(self.connection.read(now)[2])

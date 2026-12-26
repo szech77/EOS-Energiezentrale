@@ -429,7 +429,8 @@ describe('overview figures and EOS plan', () => {
     for (let index = 0; index < 48; index++) timeline.push({ start: NOW + index * 15 * 60_000, end: NOW + (index + 1) * 15 * 60_000, mode: index % 2 ? 'NON_EXPORT' : 'FORCED_CHARGE', kind: 'plan' })
     open(base({ mode_timeline: { battery: timeline } }))
     await flush()
-    const span = 27 * HOUR
+    // The plan ends 12 h ahead: 3 h of history and 12 h of plan.
+    const span = 15 * HOUR
     const segments = [...root.querySelectorAll<HTMLElement>('.plan-track .mode-segment')].map(item => [Number(item.style.getPropertyValue('--start')), Number(item.style.getPropertyValue('--duration'))])
     expect(segments).toHaveLength(49)
     expect(segments[0]).toEqual([0, 3 * HOUR / span])
@@ -437,7 +438,7 @@ describe('overview figures and EOS plan', () => {
       expect(Math.abs(start! - (3 * HOUR + index * 15 * 60_000) / span)).toBeLessThan(1e-12)
       expect(Math.abs(duration! - 15 * 60_000 / span)).toBeLessThan(1e-12)
     })
-    expect(parseFloat(root.querySelector<HTMLElement>('.plan-now')?.style.left ?? '')).toBeCloseTo(300 / 27, 1)
+    expect(parseFloat(root.querySelector<HTMLElement>('.plan-now')?.style.left ?? '')).toBeCloseTo(300 / 15, 1)
     root.querySelectorAll<HTMLButtonElement>('.plan-track .mode-segment')[0]?.click()
     await flush()
     expect(root.querySelector('#plan-panel .mode-detail')?.textContent).toMatch(/Eigenverbrauch$/)
@@ -447,8 +448,8 @@ describe('overview figures and EOS plan', () => {
     // NON_EXPORT at night only forbids export: the forecast shows no PV and no battery power.
     open(base({ mode_timeline: { battery: [
       { start: NOW - 3 * HOUR, end: NOW, mode: 'SELF_CONSUMPTION', kind: 'history' },
-      { start: NOW, end: NOW + 6 * HOUR, mode: 'NON_EXPORT', kind: 'plan', effect: 'hold' },
-      { start: NOW + 6 * HOUR, end: NOW + 8 * HOUR, mode: 'FORCED_CHARGE', kind: 'plan', effect: 'charge_grid' },
+      { start: NOW, end: NOW + 11 * HOUR, mode: 'NON_EXPORT', kind: 'plan', effect: 'hold' },
+      { start: NOW + 11 * HOUR, end: NOW + 13 * HOUR, mode: 'FORCED_CHARGE', kind: 'plan', effect: 'charge_grid' },
     ] } }))
     await flush()
     const labels = [...root.querySelectorAll('.plan-track .mode-segment')].map(item => item.textContent?.trim())
@@ -723,19 +724,29 @@ describe('EOS plan: price band, heat pump band and range', () => {
     await flush()
   }
 
-  it('draws only the battery for a minimal setup: no price, no heat pump, no range switch', async () => {
+  it('draws only the battery for a minimal setup: no price, no heat pump', async () => {
     open(base({
       features: { car: false, heat: false },
       mode_timeline: { battery: [interval(-3, 0, 'SELF_CONSUMPTION', 'history'), interval(0, 10, 'NON_EXPORT', 'plan', 'hold')] },
     }), 'de', undefined, { status: 'unavailable', overview: null, fetched_at: null })
     await flush()
     expect(bandIds()).toEqual(['battery'])
-    expect(root.querySelector('#plan-panel .plan-ranges')).toBeNull()
+    expect(ranges()).toEqual(['12 h', '24 h'])
     expect(root.querySelector('#plan-panel .band-outlook')).toBeNull()
     expect(root.querySelector('#plan-panel .price-scale')).toBeNull()
-    // The usual window: 3 h of history and 24 h of plan.
-    expect(nowAt()).toBeCloseTo(11.11, 1)
+    // The plan ends 10 h ahead: 3 h of history and 12 h of plan, not a second half without content.
+    expect(nowAt()).toBeCloseTo(20.0, 1)
     expect([...root.querySelectorAll('#plan-panel .mode-legend span')].map(item => item.textContent)).toEqual(['Normalbetrieb oder aus', 'Hält Ladestand'])
+  })
+
+  it('ignores an unplugged car for the reach of the plan', async () => {
+    open(base({ plan_end: iso(10), features: { car: true, heat: false }, mode_timeline: {
+      battery: [interval(0, 10, 'NON_EXPORT', 'plan', 'hold'), { start: time(10), end: time(24), mode: null, kind: 'plan' }],
+      // Nothing is plugged in: the backend shows that state up to 24 hours, beyond the end of the plan.
+      car: [interval(0, 10, 'DISCONNECTED', 'plan'), interval(10, 24, 'DISCONNECTED', 'plan')],
+    } }), 'de', undefined, { status: 'unavailable', overview: null, fetched_at: null })
+    await flush()
+    expect(root.querySelector('#plan-panel .plan-ranges [aria-pressed="true"]')?.textContent).toBe('12 h')
   })
 
   it('shows price, battery, car and heat pump on one time axis for a full setup', async () => {
@@ -792,10 +803,10 @@ describe('EOS plan: price band, heat pump band and range', () => {
     expect(detail()).toBe(`Strompreis · 13:00 bis 14:00 · ${price(0)} ct/kWh`)
   })
 
-  it('switches between 12 h, 24 h and 3 days and draws what lies beyond 24 h paler', async () => {
+  it('switches between 12 h, 24 h and the whole plan and draws what lies beyond 24 h paler', async () => {
     open(full(), 'de', undefined, forecastOverview())
     await flush()
-    expect(ranges()).toEqual(['12 h', '24 h', '3 Tage'])
+    expect(ranges()).toEqual(['12 h', '24 h', 'Ganzer Plan'])
     expect(root.querySelector('#plan-panel .plan-ranges [aria-pressed="true"]')?.textContent).toBe('24 h')
     expect(root.querySelector('#plan-panel .band-outlook')).toBeNull()
     await choose(72)
@@ -819,21 +830,61 @@ describe('EOS plan: price band, heat pump band and range', () => {
     expect(root.querySelectorAll('#plan-panel .price-cell')).toHaveLength(15)
   })
 
-  it('offers only the ranges the plan reaches and falls back when it shrinks', async () => {
+  it('follows the reach of the plan without a choice and keeps a choice when the reach changes', async () => {
     const plan = (hours: number) => base({ mode_timeline: { battery: [interval(-3, 0, 'SELF_CONSUMPTION', 'history'), interval(0, hours, 'NON_EXPORT', 'plan', 'hold')] } })
     const page = open(plan(14), 'en')
     await flush()
+    const shown = () => root.querySelector('#plan-panel .plan-ranges [aria-pressed="true"]')?.textContent
+    // Without a choice: 24 hours, but 12 when the plan ends within them (exactly 12 h ahead included).
+    expect(shown()).toBe('24 h')
+    expect(nowAt()).toBeCloseTo(11.11, 1)
+    await page.update(plan(12))
     expect(ranges()).toEqual(['12 h', '24 h'])
-    // Without a choice the plan shows the usual 24 hours, as before.
-    expect(nowAt()).toBeCloseTo(11.11, 1)
-    await choose(12)
+    expect(shown()).toBe('12 h')
     expect(nowAt()).toBeCloseTo(20.0, 1)
+    // The viewer wants the hours after the plan as well: that stays, whatever the plan reaches.
+    await choose(24)
     await page.update(plan(10))
-    // Nothing to choose any more: the usual 24 hours again.
-    expect(root.querySelector('#plan-panel .plan-ranges')).toBeNull()
-    expect(nowAt()).toBeCloseTo(11.11, 1)
+    expect(shown()).toBe('24 h')
+    await choose(12)
+    await page.update(plan(14))
+    expect(shown()).toBe('12 h')
+    await page.update(plan(10))
+    expect(shown()).toBe('12 h')
     await page.update(plan(30))
-    expect(ranges()).toEqual(['12 h', '24 h', '3 days'])
+    expect(ranges()).toEqual(['12 h', '24 h', 'Whole plan'])
+    expect(shown()).toBe('12 h')
+    // The whole plan is no longer on offer once it ends within 24 hours: the default applies until it is again.
+    await choose(72)
+    expect(shown()).toBe('Whole plan')
+    await page.update(plan(20))
+    expect(ranges()).toEqual(['12 h', '24 h'])
+    expect(shown()).toBe('24 h')
+    await page.update(plan(10))
+    expect(shown()).toBe('12 h')
+    await page.update(plan(30))
+    expect(shown()).toBe('Whole plan')
+  })
+
+  it('ends every band and the choice at the end of the plan in force, also while the forecast overview holds a longer, older plan', async () => {
+    // EOS now plans 12 hours; the overview is still the one of the plan before, which reached 48 hours.
+    const snapshot = { ...full(), plan_end: iso(12), mode_timeline: { battery: [
+      interval(-3, 0, 'SELF_CONSUMPTION', 'history'), interval(0, 12, 'NON_EXPORT', 'plan', 'hold'), { start: time(12), end: time(24), mode: null, kind: 'plan' },
+    ] } }
+    const page = open(snapshot, 'de', undefined, forecastOverview())
+    await flush()
+    expect(ranges()).toEqual(['12 h', '24 h'])
+    expect(root.querySelector('#plan-panel .plan-ranges [aria-pressed="true"]')?.textContent).toBe('12 h')
+    await choose(24)
+    const planned = [...root.querySelectorAll<HTMLElement>('#plan-panel [data-band="heat/klima"] .plan-bar:not(.actual)')]
+    expect(planned.length).toBeGreaterThan(0)
+    const ends = planned.map(item => Number(item.style.getPropertyValue('--start')) + Number(item.style.getPropertyValue('--duration')))
+    expect(Math.max(...ends)).toBeLessThanOrEqual(15 / 27 + 1e-9)
+    // A plan that ends between 24 h and the end of the overview: the whole plan ends there as well.
+    await page.update({ ...full(), plan_end: iso(30) })
+    expect(ranges()).toEqual(['12 h', '24 h', 'Ganzer Plan'])
+    await choose(72)
+    expect(nowAt()).toBeCloseTo(300 / 33, 1)
   })
 
   it('fills the hours gone from the forecast overview and marks estimated slots inside the plan', async () => {
@@ -1043,7 +1094,7 @@ describe('EOS plan: price band, heat pump band and range', () => {
       open(data(group), 'de', undefined, forecastOverview())
       await flush()
       expect(bandIds()).toEqual(['price', 'battery', 'car', 'heat/klima'])
-      expect(ranges()).toEqual(['12 h', '24 h', '3 Tage'])
+      expect(ranges()).toEqual(['12 h', '24 h', 'Ganzer Plan'])
     }
   })
 })

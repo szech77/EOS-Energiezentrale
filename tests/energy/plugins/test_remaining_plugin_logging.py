@@ -14,7 +14,7 @@ from custom_components.eos_energiezentrale.energy.sdk.device_io import DeviceCon
 from custom_components.eos_energiezentrale.energy.sdk.contracts import BatteryCommand
 from custom_components.eos_energiezentrale.energy.control.drivers import BATTERY_DRIVERS, INVERTER_DRIVERS, WALLBOX_DRIVERS
 
-from helpers.common import NOW
+from helpers.common import NOW, own_records
 from helpers.deye_modbus import deye
 from helpers.plugins import EntityHA, generic_wallbox, row, storage
 
@@ -63,13 +63,13 @@ def test_entity_read_causes_are_precise_deduplicated_and_recover(entity_plugin,c
     else: bad.pop('last_reported')
     caplog.set_level(logging.INFO,logger='custom_components.eos_energiezentrale')
     for _ in range(2): driver.read(ha.rows,NOW)
-    assert len(caplog.records)==1
+    assert len(own_records(caplog))==1
     issue=driver.telemetry_status[0]
     assert issue['code']=='plugin_measurements_incomplete' and measurement in issue['measurements']
     assert next(item for item in issue['source_problems'] if item['measurement']==measurement)['reason']==reason
     ha.rows[entity]=original
     driver.read(ha.rows,NOW)
-    assert not driver.telemetry_status and 'resolved' in caplog.records[-1].message
+    assert not driver.telemetry_status and 'resolved' in own_records(caplog)[-1].message
     assert entity not in caplog.text and 'private-invalid-state' not in caplog.text
 
 
@@ -112,7 +112,7 @@ def test_battery_unconfirmed_modes_are_logged_and_success_resolves(kind,operatio
     assert issue['scope'].endswith('/'+operation)
     caplog.set_level(logging.INFO,logger='custom_components.eos_energiezentrale')
     run()
-    assert not driver.telemetry_status and 'resolved' in caplog.records[-1].message
+    assert not driver.telemetry_status and 'resolved' in own_records(caplog)[-1].message
 
 
 def test_fronius_mode_dependent_limit_keeps_wait_timeout_and_parameter_context():
@@ -172,7 +172,7 @@ def test_deye_read_failure_logs_protocol_rejection_and_transport_without_private
         server.reject=True
         for _ in range(2):
             with pytest.raises(ModbusError): driver.read({},NOW)
-        assert len(caplog.records)==1
+        assert len(own_records(caplog))==1
         details=driver.telemetry_status[0]['details']
         assert details['stage']=='identity' and details['address']==0 and details['count']==25 and details['unit']==1
         assert details['exception_code']==3
@@ -293,6 +293,6 @@ def test_configuration_failures_identify_parameter_without_values(kind,plugin,pa
     factory=(BATTERY_DRIVERS if kind=='battery' else WALLBOX_DRIVERS)[plugin]
     with pytest.raises(ValueError) as caught: factory(None,params)
     configuration_failure(SimpleNamespace(data={}), 'device_parameters',caught.value,plugin)
-    issue=json.loads(caplog.records[-1].message.split(': ',1)[1])
+    issue=json.loads(own_records(caplog)[-1].message.split(': ',1)[1])
     assert issue['details']['parameter']==parameter
     assert 'select.private' not in caplog.text and 'not-a-status' not in caplog.text

@@ -124,8 +124,10 @@ export function createSettingsStore(
     generation.value++
   }
 
-  async function loadCost() {
+  /** `sent` are the form values a save was made from: what was edited after them stays in the form. */
+  async function loadCost(sent: Values | null = null) {
     const data = await host.request<CostSettings>('accounting', { period: 'day' })
+    const later = sent ? Object.fromEntries(Object.entries(cost).filter(([key, value]) => value !== sent[key])) : {}
     for (const name of COST_FIELDS) {
       const value = data.settings[name]
       if (name !== 'base_price_history') cost[name] = typeof value === 'number' || typeof value === 'string' ? value : ''
@@ -137,15 +139,14 @@ export function createSettingsStore(
     if (cost['pv_price_source'] === 'eos') cost['pv_price_ct'] = isNumber(data.pv_price_ct) ? Number(data.pv_price_ct.toFixed(6)) : ''
     costInfo.value = data
     costMessage.value = ''
+    costBaseline = { ...cost }
+    Object.assign(cost, later)
+    generation.value++
   }
 
   function ensureCost(): Promise<void> {
     if (costBaseline) return Promise.resolve()
     costLoading ??= loadCost()
-      .then(() => {
-        costBaseline = { ...cost }
-        generation.value++
-      })
       .catch(error => {
         costMessage.value = error instanceof Error ? error.message : String(error)
       })
@@ -180,16 +181,18 @@ export function createSettingsStore(
     for (const name of TEXT_FIELDS) if (edited.includes(name)) values[name] = String(daily[name] ?? '')
     return values
   }
-  function costValues(): Record<string, unknown> {
+  function costValues(edited: readonly string[]): Record<string, unknown> {
     const values: Record<string, unknown> = {}
-    for (const name of ['pv_price_ct', 'charge_efficiency', 'discharge_efficiency', 'capacity_wh', 'base_price_eur_month', 'co2_factor_g']) values[name] = number(cost[name] ?? '')
-    values['base_price_history'] = (JSON.parse(String(cost['base_price_history'] ?? '[]')) as BasePrice[]).map(row => ({
+    for (const name of ['charge_efficiency', 'discharge_efficiency', 'capacity_wh', 'base_price_eur_month', 'co2_factor_g']) if (edited.includes(name)) values[name] = number(cost[name] ?? '')
+    if (edited.includes('base_price_history')) values['base_price_history'] = (JSON.parse(String(cost['base_price_history'] ?? '[]')) as BasePrice[]).map(row => ({
       ...row, amount_eur: Number(row.amount_eur),
       ...('grid_price_ct' in row ? { grid_price_ct: row.grid_price_ct == null || String(row.grid_price_ct) === '' ? null : Number(row.grid_price_ct) } : {}),
     }))
-    values['pv_price_source'] = String(cost['pv_price_source'] ?? 'eos')
-    values['efficiency_source'] = String(cost['efficiency_source'] ?? 'eos')
-    values['initial_price_ct'] = cost['initial_price_ct'] === '' || cost['initial_price_ct'] === undefined ? null : number(cost['initial_price_ct'])
+    if (edited.includes('pv_price_source')) values['pv_price_source'] = String(cost['pv_price_source'] ?? 'eos')
+    // With the EOS source the field only shows the EOS price; it becomes the manual one with the change to it.
+    if (cost['pv_price_source'] === 'manual' && (edited.includes('pv_price_ct') || edited.includes('pv_price_source'))) values['pv_price_ct'] = number(cost['pv_price_ct'] ?? '')
+    if (edited.includes('efficiency_source')) values['efficiency_source'] = String(cost['efficiency_source'] ?? 'eos')
+    if (edited.includes('initial_price_ct')) values['initial_price_ct'] = cost['initial_price_ct'] === '' || cost['initial_price_ct'] === undefined ? null : number(cost['initial_price_ct'])
     return values
   }
 
@@ -260,16 +263,25 @@ export function createSettingsStore(
       }
       saving.value = true
       try {
-        if (changes.some(item => item.group === 'daily')) {
-          await host.request('settings', dailyValues(changes.filter(item => item.group === 'daily').map(item => item.key)))
-          baseline = { ...daily }
+        const editedIn = (group: 'daily' | 'cost') => changes.filter(item => item.group === group).map(item => item.key)
+        // Only what was sent is saved: the form stays editable meanwhile.
+        const saved = (values: Values, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, values[key]!]))
+        const [dailyKeys, costKeys] = [editedIn('daily'), editedIn('cost')]
+        const [sentDaily, sentCost] = [{ ...daily }, { ...cost }]
+        const costRequest = costKeys.length ? costValues(costKeys) : null
+        if (dailyKeys.length) {
+          await host.request('settings', dailyValues(dailyKeys))
+          baseline = { ...baseline, ...saved(sentDaily, dailyKeys) }
           generation.value++
         }
-        if (changes.some(item => item.group === 'cost')) {
-          await host.request('accounting', { settings: costValues() })
+        if (costRequest) {
+          await host.request('accounting', { settings: costRequest })
           services.costsChanged()
-          costBaseline = null
-          await ensureCost()
+          costBaseline = { ...costBaseline, ...saved(sentCost, costKeys) }
+          generation.value++
+          await loadCost(sentCost).catch(error => {
+            costMessage.value = error instanceof Error ? error.message : String(error)
+          })
         }
         services.toast(t('settings.saved'))
       } catch (error) {

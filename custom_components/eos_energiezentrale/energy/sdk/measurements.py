@@ -23,6 +23,19 @@ SOURCES = {
     # CO2 intensity of grid electricity, e.g. Electricity Maps; optional, only for the avoided CO2.
     "co2_intensity": ("co2_entity", "co2", "g/kWh", 7200),
 }
+# House consumption is inverter AC plus the grid meter, read one after the other. A power
+# change between both reads can make the sum slightly negative; that is no load.
+HOUSE_SKEW_W = 200
+
+
+def house_consumption(ac, grid):
+    """House consumption in W from inverter AC and grid import, None if unknown or implausible."""
+    if ac is None or grid is None:
+        return None
+    house = ac + grid
+    return bounded(0 if -HOUSE_SKEW_W <= house < 0 else house, 0, 1000000)
+
+
 MEASUREMENT_KEYS = frozenset(SOURCES) | {"battery_soc", "battery_charge", "battery_discharge", "car", "inverter_ac"}
 SENSOR_OPTIONS = frozenset(item[0] for item in SOURCES.values())
 

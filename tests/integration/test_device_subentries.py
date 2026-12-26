@@ -12,6 +12,8 @@ from custom_components.eos_energiezentrale.bridge.configuration import ENTRY_VER
 from custom_components.eos_energiezentrale.config_flow import ConfigFlow
 from custom_components.eos_energiezentrale.const import DOMAIN
 from custom_components.eos_energiezentrale.energy.control.settings import Configuration
+from custom_components.eos_energiezentrale.energy.sdk import BatteryNameplate
+from custom_components.eos_energiezentrale.flow import subentry_flows
 from custom_components.eos_energiezentrale.flow.device_pages import MODES
 from custom_components.eos_energiezentrale.flow.subentry_flows import ApplianceFlow, InverterFlow, StorageFlow, VehicleFlow
 from custom_components.eos_energiezentrale.flow.validation import validate_options
@@ -492,16 +494,49 @@ class Storages(SubentryCase):
     async def test_a_storage_is_chosen_by_its_maker_and_an_inverter_by_plain_names(self):
         form = await self.flow('storage').async_step_user()
         self.assertEqual([(row['value'], row['label']) for row in fields(form, 'maker').config['options']], [
-            ('deye', 'Deye'), ('fronius', 'Fronius'), ('huawei', 'Huawei'), ('victron', 'Victron'),
-            ('other', 'Anderer Hersteller (über Home Assistant)')])
+            ('deye', 'Deye'), ('fronius', 'Fronius'), ('huawei', 'Huawei'), ('sma', 'SMA'),
+            ('solaredge', 'SolarEdge'), ('victron', 'Victron'), ('other', 'Anderer Hersteller (über Home Assistant)')])
         self.assertEqual(form_fields(form)['maker'][0].default(), 'other')
         form = await self.flow('inverter').async_step_user()
         self.assertEqual([row['label'] for row in fields(form, 'plugin').config['options']],
                          ['Anderer Wechselrichter über Home Assistant', 'Deye (Modbus)', 'Fronius (Modbus)',
-                          'Huawei SUN2000 (Modbus)'])
+                          'Huawei SUN2000 (Modbus)', 'SMA (Modbus)'])
         self.assertEqual(form_fields(form)['plugin'][0].default(), 'generic')
         options = fields(await self.flow('storage', language='en').async_step_user(), 'maker').config['options']
         self.assertIn({'value': 'other', 'label': 'Another maker (through Home Assistant)'}, options)
+
+    async def test_the_first_setup_asks_for_the_entities_a_solaredge_storage_is_controlled_with(self):
+        flow = self.flow('storage')
+        flow.quick = True
+        form = await flow.async_step_user({'maker': 'solaredge'})
+        self.assertEqual(form['step_id'], 'quick')
+        page = {'name': 'Akku', 'capacity_kwh': 10, 'soc': 'sensor.soc', 'battery_power': 'sensor.battery'}
+        form = await flow.async_step_quick({**page, 'control': 'control'})
+        self.assertEqual((form['step_id'], form['errors']), ('control_remote', {}))
+        self.assertLessEqual({'storage_control_mode', 'storage_default_mode', 'charge_limit', 'discharge_limit'},
+                             set(form_fields(form)))
+
+    async def test_the_first_setup_asks_for_the_entities_a_victron_is_controlled_with(self):
+        for plugin in ('victron_gx', 'victron_ha'):
+            flow = self.flow('storage')
+            flow.quick = True
+            form = await flow.async_step_user({'plugin': plugin})
+            if form['step_id'] == 'topology':
+                form = await flow.async_step_topology({'topology': 'separate'})
+            self.assertEqual(form['step_id'], 'quick', plugin)
+            page = {'name': plugin, 'capacity_kwh': 10, 'soc': 'sensor.soc', 'battery_power': 'sensor.battery'}
+            form = await flow.async_step_quick({**page, 'control': 'control'})
+            self.assertEqual((form['step_id'], form['errors']), ('control_setpoint', {}), plugin)
+            self.assertLessEqual({'ess_mode', 'grid_setpoint', 'charge_limit', 'discharge_limit'}, set(form_fields(form)))
+
+    async def test_the_help_of_the_grid_power_does_not_contradict_the_sign_of_a_solaredge_meter(self):
+        # The plugin counts export as positive unless told otherwise; "positive when importing" alone is wrong there.
+        for language in ('de', 'en', 'es'):
+            page = json.loads((ROOT / f'custom_components/eos_energiezentrale/translations/{language}.json').read_text(
+                encoding='utf-8'))['config_subentries']['storage']['step']['measurements']
+            for texts in (page, page['sections']['inverter_values']):
+                self.assertIn(page['data']['grid_power_sign'], texts['data_description']['grid'], language)
+            self.assertIn('330', page['data_description']['readback_timeout_s'], language)
 
     async def test_the_integration_of_the_battery_decides_which_storage_is_preselected(self):
         maker = lambda form: form_fields(form)['maker'][0].default()
@@ -577,6 +612,259 @@ class Storages(SubentryCase):
                     self.assertFalse(driver.features.grid_charge)
                 # The only network access is the question whether the address answers; the device is not read.
                 self.assertEqual(connect.call_args_list, [call((measured['host'], 502), timeout=3)] if 'host' in measured else [])
+
+    async def test_an_sma_storage_asks_how_pv_and_storage_are_connected_and_is_controlled_only_when_chosen(self):
+        with patch('socket.create_connection'):
+            flow = self.flow('storage', topology=None)
+            form = await flow.async_step_user({'maker': 'sma'})
+            self.assertEqual((form['step_id'], flow.data['plugin']), ('address', 'sma_modbus'))
+            with self.nameplate(None):
+                form = await flow.async_step_address({'host': 'sma.local'})
+            # SMA builds both hybrid inverters and storages next to a PV inverter; one that does not say is asked for.
+            self.assertEqual(form['step_id'], 'topology')
+            form = await flow.async_step_topology_separate()
+            self.assertEqual(form['step_id'], 'basics')
+            await flow.async_step_basics({'name': 'Keller', 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            result = await flow.async_step_measurements({'host': 'sma.local', 'inverter_values': {'grid_source': True}})
+            self.assertEqual((result['type'], list(result['menu_options'])), ('menu', ['control_observe', 'control_remote']))
+            # Charging from the grid is asked on the page of the control and off unless it is switched on.
+            form = await flow.async_step_control_remote()
+            self.assertEqual({str(key): key.default() for key in form['data_schema'].schema}, {'grid_charge_supported': False})
+            for step, given, enabled, grid in ((flow.async_step_control_observe, (), False, False),
+                                               (flow.async_step_control_remote, ({'grid_charge_supported': False},), True, False),
+                                               (flow.async_step_control_remote, ({'grid_charge_supported': True},), True, True)):
+                saved = await step(*given)
+                self.assertEqual(saved['type'], 'create_entry', saved.get('errors'))
+                stored = saved['data']['parameters']
+                self.assertEqual((stored['host'], stored['remote_control'], stored['grid_charge_supported']),
+                                 ('sma.local', enabled, grid))
+
+    def sma_entry(self, host, name='SMA'):
+        self.device('sma', name, ('sensor', f'{name.lower()}_soc', 'battery', '%'))
+        entry = self.hass.config_entries.async_entries('sma')[-1]
+        self.hass.config_entries.async_update_entry(entry, data={'host': host, 'password': 'secret'})
+
+    @staticmethod
+    def host_of(form):
+        marker, control = next((key, value) for key, value in form['data_schema'].schema.items() if str(key) == 'host')
+        return (marker.description or {}).get('suggested_value'), getattr(control, 'config', {}).get('options')
+
+    @staticmethod
+    def nameplate(answer):
+        """What the SMA says about itself: a ``BatteryNameplate``, None or an error."""
+        return patch.object(type(subentry_flows.REGISTRIES['battery']['sma_modbus'](None, {'host': 'sma.local'})), 'nameplate',
+                            **({'side_effect': answer} if isinstance(answer, Exception) else {'return_value': answer}))
+
+    async def sma_address(self, **kwargs):
+        flow = self.flow('storage', **kwargs)
+        form = await flow.async_step_user({'plugin': 'sma_modbus'})
+        self.assertEqual(form['step_id'], 'address')
+        return flow, form
+
+    async def test_the_address_of_an_sma_comes_from_its_integration_without_a_search(self):
+        self.sma_entry('192.168.1.20')
+        with patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(side_effect=AssertionError('no search'))}):
+            _, form = await self.sma_address()
+        self.assertEqual(self.host_of(form), ('192.168.1.20', None))
+        # Another maker is never given the address of the SMA.
+        _, form = await self.through_basics('storage', 'huawei_modbus')
+        self.assertEqual(self.host_of(form), (None, None))
+
+    async def test_a_device_named_by_its_serial_number_is_called_by_maker_and_model(self):
+        from homeassistant.helpers import device_registry as dr
+        self.device('sma', 'SN: 1234567890', ('sensor', 'sma_soc', 'battery', '%'), maker='SMA', model='Sunny Tripower')
+        flow = self.flow('storage')
+        form = await flow.async_step_user()
+        self.assertEqual(form['step_id'], 'found')
+        self.assertNotIn('1234567890', str(form['data_schema'].schema))
+        device = self.device_ids['SN: 1234567890']
+        await flow.async_step_found({'device': f'storage:{device}'})
+        self.assertEqual(flow.data['name'], 'SMA Sunny Tripower')
+        # A name the user gave counts.
+        dr.async_get(self.hass).async_update_device(device, name_by_user='Akku')
+        flow = self.flow('storage')
+        await flow.async_step_user()
+        await flow.async_step_found({'device': f'storage:{device}'})
+        self.assertEqual(flow.data['name'], 'Akku')
+
+    async def test_a_found_sma_brings_its_own_address_when_there_are_two(self):
+        self.sma_entry('192.168.1.20', 'Keller')
+        self.sma_entry('192.168.1.21', 'Garage')
+        flow = self.flow('storage')
+        await flow.async_step_user()
+        form = await flow.async_step_found({'device': f"storage:{self.device_ids['Garage']}"})
+        self.assertEqual((form['step_id'], self.host_of(form)), ('address', ('192.168.1.21', None)))
+
+    async def test_an_sma_fills_the_key_data_with_what_it_says_about_itself(self):
+        plate = BatteryNameplate(12000, 8000, 7000, hybrid=True)
+        with patch('socket.create_connection'), self.nameplate(plate) as asked, \
+                patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=['192.168.1.31'])}):
+            flow, form = await self.sma_address(topology=None)
+            self.assertEqual(self.host_of(form), ('192.168.1.31', None))
+            form = await flow.async_step_address({'host': '192.168.1.31'})
+            # A hybrid inverter answers "one device or two?" itself.
+            self.assertEqual((form['step_id'], flow.data['topology']), ('basics', 'hybrid'))
+            said = {str(key): key.default() for key in form['data_schema'].schema}
+            self.assertEqual({key: said[key] for key in ('capacity_kwh', 'charge_kw', 'discharge_kw')},
+                             {'capacity_kwh': 12, 'charge_kw': 8, 'discharge_kw': 7})
+            # They are suggestions: what is typed counts. The address stays for the page of the measurements.
+            form = await flow.async_step_basics({'name': 'Keller', 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            self.assertEqual((form['step_id'], self.host_of(form)[0]), ('measurements', '192.168.1.31'))
+            self.assertEqual([flow.data[key] for key in ('capacity_wh', 'charge_w', 'discharge_w')], [10000, 5000, 4000])
+        asked.assert_called_once_with()
+
+    async def test_an_sma_that_measures_the_grid_is_proposed_as_its_source_while_the_house_has_none(self):
+        plate = BatteryNameplate(12000, 8000, 7000, hybrid=True, grid_meter=True)
+        search = patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=[])})
+
+        async def proposed(host):
+            flow, _ = await self.sma_address(topology=None)
+            await flow.async_step_address({'host': host})
+            form = await flow.async_step_basics({'name': host, 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            folded = next(value for key, value in form['data_schema'].schema.items() if str(key) == 'inverter_values')
+            switch = next(key for key in folded.schema.schema if str(key) == 'grid_source')
+            # A proposal is shown, never hidden in the collapsed section.
+            self.assertEqual(folded.options['collapsed'], not switch.default())
+            return flow, switch.default()
+        def house_meter(entity_id):
+            self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, 'grid_entity': entity_id})
+        with patch('socket.create_connection'), self.nameplate(plate), search:
+            house_meter('sensor.grid')
+            self.assertFalse((await proposed('192.168.1.31'))[1])
+            house_meter('')
+            flow, on = await proposed('192.168.1.31')
+            self.assertTrue(on)
+            await flow.async_step_measurements({'host': '192.168.1.31', 'inverter_values': {'grid_source': True}})
+            self.saved('storage', await flow.async_step_control_observe())
+            # The house has its meter now: a second device is not proposed.
+            self.assertFalse((await proposed('192.168.1.32'))[1])
+
+    async def test_an_sma_that_is_set_up_already_is_said_to_be_so(self):
+        search = patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=['192.168.1.31'])})
+        with patch('socket.create_connection'), self.nameplate(None), search:
+            flow, form = await self.sma_address()
+            self.assertFalse(form['errors'])
+            await flow.async_step_address({'host': '192.168.1.31'})
+            await flow.async_step_basics({'name': 'Keller', 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            await flow.async_step_measurements({'host': '192.168.1.31'})
+            self.saved('storage', await flow.async_step_control_observe())
+            flow, form = await self.sma_address()
+            self.assertEqual((self.host_of(form), form['errors']), ((None, None), {'base': 'device_configured'}))
+            # Typed all the same, it is asked once; two devices behind one address stay possible.
+            form = await flow.async_step_address({'host': '192.168.1.31'})
+            self.assertEqual((form['step_id'], form['errors']), ('address', {'host': 'address_in_use'}))
+            form = await flow.async_step_address({'host': '192.168.1.31'})
+            self.assertEqual(form['step_id'], 'basics')
+            await flow.async_step_basics({'name': 'Garage', 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            # The same port and Modbus address as well: that is said here, where it can be changed.
+            form = await flow.async_step_measurements({'host': '192.168.1.31'})
+            self.assertEqual((form['step_id'], form['errors']), ('measurements', {'host': 'address_duplicate'}))
+            await flow.async_step_measurements({'host': '192.168.1.31', 'advanced': {'unit_id': 4}})
+            self.saved('storage', await flow.async_step_control_observe())
+
+    async def test_an_sma_without_an_answer_is_asked_for_as_usual(self):
+        search = patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=[])})
+        for answer in (None, OSError('refused'), ValueError('no SMA'), BatteryNameplate()):
+            with self.subTest(answer=answer), search, patch('socket.create_connection'), self.nameplate(answer):
+                flow, form = await self.sma_address(topology=None)
+                self.assertEqual(self.host_of(form), (None, None))
+                form = await flow.async_step_address({'host': '192.168.1.31'})
+                self.assertEqual((form['step_id'], flow.data['capacity_wh']), ('topology', 0))
+        # A device that is off is taken when it is sent again; without an address nothing goes on.
+        with search, patch('socket.create_connection', side_effect=OSError('refused')), self.nameplate(OSError('refused')):
+            flow, _ = await self.sma_address()
+            form = await flow.async_step_address({'host': ''})
+            self.assertEqual((form['step_id'], list(form['errors'])), ('address', ['host']))
+            form = await flow.async_step_address({'host': '192.168.1.31'})
+            self.assertEqual((form['step_id'], form['errors']), ('address', {'host': 'device_unreachable'}))
+            form = await flow.async_step_address({'host': '192.168.1.31'})
+            self.assertEqual(form['step_id'], 'basics')
+
+    async def test_the_first_setup_fills_its_single_page_with_what_the_sma_says(self):
+        plate = BatteryNameplate(12000, 8000, 7000, hybrid=True)
+        with patch('socket.create_connection'), self.nameplate(plate), \
+                patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=[])}):
+            flow, _ = await self.sma_address(topology=None)
+            flow.quick = True
+            form = await flow.async_step_address({'host': '192.168.1.31'})
+            self.assertEqual(form['step_id'], 'quick')
+            self.assertEqual((suggested(next(key for key in form['data_schema'].schema if str(key) == 'capacity_kwh')), self.host_of(form)[0]), (12, '192.168.1.31'))
+            result = await flow.async_step_quick({'name': 'Keller', 'capacity_kwh': 12, 'host': '192.168.1.31',
+                                                  'control': 'observe'})
+        self.assertEqual(result['type'], 'create_entry', result.get('errors'))
+        self.assertEqual([result['data'][key] for key in ('capacity_wh', 'charge_w', 'discharge_w', 'topology')],
+                         [12000, 8000, 7000, 'hybrid'])
+
+    async def test_unknown_sma_devices_are_searched_once_and_only_those_with_modbus_are_offered(self):
+        def connect(address, timeout):
+            # An energy meter answers the search, but has no Modbus.
+            if address[0] in ('192.168.1.30', 'typo.local'):
+                raise OSError('refused')
+            return Mock()
+        for found, expected in ((['192.168.1.30'], (None, None)), (['192.168.1.30', '192.168.1.31'], ('192.168.1.31', None)),
+                                (['192.168.1.31', '192.168.1.32'], (None, ['192.168.1.31', '192.168.1.32'])), ([], (None, None))):
+            search = AsyncMock(return_value=found)
+            with self.subTest(found=found), patch.dict(subentry_flows.SEARCHES, {'sma_modbus': search}), \
+                    patch('socket.create_connection', side_effect=connect):
+                flow, form = await self.sma_address()
+                self.assertEqual(self.host_of(form), expected)
+                # Shown again after an error, the page does not search again and keeps what was typed.
+                form = await flow.async_step_address({'host': 'typo.local'})
+                self.assertEqual((form['type'], self.host_of(form)[0]), ('form', 'typo.local'))
+                search.assert_awaited_once_with(self.hass)
+
+    async def test_an_address_in_use_is_not_offered_again(self):
+        with patch('socket.create_connection'), self.nameplate(None), patch.dict(subentry_flows.SEARCHES, {
+                'sma_modbus': AsyncMock(return_value=['192.168.1.31', '192.168.1.32'])}):
+            flow, _ = await self.sma_address()
+            await flow.async_step_address({'host': '192.168.1.31'})
+            await flow.async_step_basics({'name': 'Keller', 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            await flow.async_step_measurements({'host': '192.168.1.31', 'inverter_values': {'grid_source': True}})
+            self.saved('storage', await flow.async_step_control_observe())
+            _, form = await self.through_basics('inverter', 'sma_modbus', name='Dach')
+        self.assertEqual(self.host_of(form), ('192.168.1.32', None))
+
+    async def test_an_inverter_with_a_battery_is_sent_to_the_storages_and_taken_when_sent_again(self):
+        driver = type(subentry_flows.REGISTRIES['inverter']['sma_modbus'](None, {'host': '192.168.1.40'}))
+        page = {'host': '192.168.1.40', 'grid_source': False}
+        search = patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=[])})
+        with search, patch.object(driver, 'has_storage', return_value=True) as asked:
+            flow, _ = await self.through_basics('inverter', 'sma_modbus', name='Dach')
+            result = await flow.async_step_measurements(page)
+            self.assertEqual((result['step_id'], result['errors']), ('measurements', {'host': 'inverter_has_storage'}))
+            self.assertEqual(self.entry.subentries, {})
+            self.saved('inverter', await flow.async_step_measurements(page))
+            asked.assert_called_once_with()
+        # Without a battery or without an answer nothing is said.
+        for number, answer in ((41, {'return_value': False}), (42, {'side_effect': OSError('refused')})):
+            with self.subTest(answer=answer), search, patch.object(driver, 'has_storage', **answer):
+                flow, _ = await self.through_basics('inverter', 'sma_modbus', name=f'Dach {number}')
+                self.saved('inverter', await flow.async_step_measurements({**page, 'host': f'192.168.1.{number}'}))
+        # An inverter read through Home Assistant has no address to ask.
+        flow = self.flow('inverter')
+        flow.data = {'plugin': 'generic', 'parameters': {}}
+        self.assertEqual(await flow.misplaced(flow.data), {})
+
+    async def test_an_inverter_that_is_set_up_as_a_storage_already_is_said_to_be_so_at_once(self):
+        driver = type(subentry_flows.REGISTRIES['inverter']['sma_modbus'](None, {'host': '192.168.1.40'}))
+        search = patch.dict(subentry_flows.SEARCHES, {'sma_modbus': AsyncMock(return_value=[])})
+        with search, patch('socket.create_connection'), self.nameplate(None), \
+                patch.object(driver, 'has_storage', return_value=True) as asked:
+            flow, _ = await self.sma_address()
+            await flow.async_step_address({'host': '192.168.1.40'})
+            await flow.async_step_basics({'name': 'Keller', 'capacity_kwh': 10, 'charge_kw': 5, 'discharge_kw': 4})
+            await flow.async_step_measurements({'host': '192.168.1.40'})
+            self.saved('storage', await flow.async_step_control_observe())
+            flow, _ = await self.through_basics('inverter', 'sma_modbus', name='Dach')
+            for _ in range(2):
+                form = await flow.async_step_measurements({'host': '192.168.1.40', 'grid_source': False})
+                self.assertEqual((form['step_id'], form['errors']), ('measurements', {'host': 'address_duplicate'}))
+            # Sending the page again would not help, so that advice is not given.
+            asked.assert_not_called()
+        for name in ('strings.json', *(f'translations/{language}.json' for language in ('de', 'en', 'es'))):
+            texts = json.loads((ROOT / 'custom_components/eos_energiezentrale' / name).read_text(encoding='utf-8'))
+            for kind in ('storage', 'inverter'):
+                self.assertTrue(texts['config_subentries'][kind]['error'].get('address_duplicate'), (name, kind))
 
     async def test_victron_parameter_errors_name_the_field_and_save_nothing(self):
         for measured, control, error in (({'advanced': {'port': 502.5}}, {}, {'base': 'victron_port'}),
@@ -889,6 +1177,58 @@ class Vehicles(SubentryCase):
                                                     'max_current_a': 32, 'max_phases': '3', 'resource': 'garage_ev'})
         self.saved('vehicle', result)
         self.assertEqual([row['resource'] for row in json.loads(self.options()['vehicles'])], ['ev1', 'garage_ev'])
+
+    async def test_a_second_car_at_a_taken_wallbox_is_left_out_or_kept_without_it(self):
+        params, _ = generic_wallbox()
+        self.add('vehicle', {'id': 'home', 'name': 'Home', 'resource': 'ev1', 'wallbox_type': 'generic',
+                             'wallbox_parameters': params, 'max_current_a': 16, 'max_phases': 3})
+        answer = wallbox_input(params, max_current_a=16, max_phases='3')
+        with patch(EOS_CONFIG, return_value={'devices': {'electric_vehicles': {'ev1': {}}}}):
+            flow = self.flow('vehicle')
+            await flow.async_step_user({'name': 'Zoe', 'capacity_kwh': 52})
+            await flow.async_step_measurements({'soc_scale': 'percent'})
+            await flow.async_step_wallbox({'wallbox_type': 'generic'})
+            form = await flow.async_step_control(answer)
+            self.assertEqual((form['errors'], form['description_placeholders']['other']),
+                             ({'power': 'wallbox_shared'}, 'Home'))
+            self.assertEqual(fields(form, 'shared_wallbox').config['options'], ['change', 'no_wallbox', 'skip'])
+            result = await flow.async_step_control({**answer, 'shared_wallbox': 'skip'})
+            self.assertEqual((result['type'], result['reason']), ('abort', 'same_vehicle'))
+            self.assertEqual(len(self.entry.subentries), 1)
+            # A saved car with a wallbox of its own that is moved to the taken one: there is nothing to skip.
+            own = {**params, 'power': 'sensor.zoe_w', 'enable': 'input_boolean.zoe_enable',
+                   'current': 'input_number.zoe_current', 'phases': 'sensor.zoe_phases'}
+            zoe = self.add('vehicle', {'id': 'zoe', 'name': 'Zoe', 'resource': 'ev2', 'wallbox_type': 'generic',
+                                       'wallbox_parameters': own, 'max_current_a': 16, 'max_phases': 3})
+            flow = self.flow('vehicle', zoe)
+            await flow.async_step_reconfigure()
+            form = await flow.async_step_control(answer)
+            self.assertEqual(fields(form, 'shared_wallbox').config['options'], ['change', 'no_wallbox'])
+            with patch.object(flow, 'async_update_and_abort', return_value={'type': 'abort'}) as update:
+                # Its fields changed back: the browser sends the preselected choice along, which changes nothing.
+                await flow.async_step_control({**wallbox_input(own, max_current_a=16, max_phases='3'),
+                                               'shared_wallbox': 'change'})
+                self.assertEqual(update.call_args.kwargs['data']['wallbox_parameters']['power'], 'sensor.zoe_w')
+                await flow.async_step_control({**answer, 'shared_wallbox': 'no_wallbox'})
+        data = update.call_args.kwargs['data']
+        self.assertEqual((data['wallbox_type'], 'resource' in data), ('none', False))
+
+    async def test_a_taken_control_entity_points_to_the_folded_section(self):
+        params, _ = generic_wallbox()
+        self.add('vehicle', {'id': 'home', 'name': 'Home', 'resource': 'ev1', 'wallbox_type': 'generic',
+                             'wallbox_parameters': params, 'max_current_a': 16, 'max_phases': 3})
+        own = {**params, 'power': 'sensor.zoe_w', 'enable': 'input_boolean.zoe_enable',
+               'current': 'input_number.zoe_current', 'phases': 'sensor.zoe_phases'}
+        for key in ('enable', 'current', 'phases'):
+            with self.subTest(key), patch(EOS_CONFIG, return_value={'devices': {'electric_vehicles': {'ev1': {}}}}):
+                flow = self.flow('vehicle')
+                await flow.async_step_user({'name': 'Zoe', 'capacity_kwh': 52})
+                await flow.async_step_measurements({'soc_scale': 'percent'})
+                await flow.async_step_wallbox({'wallbox_type': 'generic'})
+                form = await flow.async_step_control(wallbox_input({**own, key: params[key]}, max_current_a=16, max_phases='3'))
+                self.assertEqual((form['errors'], form['description_placeholders']['other']),
+                                 ({'base': 'wallbox_shared_advanced'}, 'Home'))
+                self.assertEqual(fields(form, 'shared_wallbox').config['options'], ['change', 'no_wallbox', 'skip'])
 
     async def vehicle_control(self, answer=None, **failure):
         """The control page of a second vehicle with a wallbox, with EOS as it answers (or fails)."""

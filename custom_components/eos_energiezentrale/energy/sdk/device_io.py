@@ -4,6 +4,7 @@ from time import monotonic, sleep
 from .states import ENTITY
 from .failures import PluginParameterError
 from .values import instant
+from .write_report import report_write
 
 class ScopedHardwareAdapter:
     """Expose only the configured entity IDs to a trusted hardware plugin.
@@ -15,6 +16,8 @@ class ScopedHardwareAdapter:
     def __init__(self, adapter):
         self._adapter = adapter
         self._allowed = frozenset()
+        #: Called with (entity, value) after a write that reached, or may have reached, the device.
+        self.on_write = None
 
     def bind(self, identities):
         self._allowed = frozenset(entity for entity in identities if entity)
@@ -31,7 +34,18 @@ class ScopedHardwareAdapter:
 
     def set(self, entity, value):
         self._check(entity)
-        return self._adapter.set(entity, value)
+        # A command that shadow mode only records is no write.
+        shadowed = self.shadow
+        try:
+            result = self._adapter.set(entity, value)
+        except TimeoutError:
+            # No answer in time: the command may have reached the device.
+            if not shadowed:
+                report_write(self.on_write, entity, value)
+            raise
+        if not shadowed:
+            report_write(self.on_write, entity, value)
+        return result
 
     @property
     def shadow(self):

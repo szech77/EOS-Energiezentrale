@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from custom_components.eos_energiezentrale.energy.control.charge_plans import (
-    holiday_dates, plan_view, selected_goal,
+    holiday_dates, plan_view, plans_revision, selected_goal,
 )
 from custom_components.eos_energiezentrale.energy.control.controller import Controller
 from custom_components.eos_energiezentrale.energy.control.charge_plans import next_departure
@@ -126,3 +126,16 @@ def test_obsolete_api_edit_is_reported_instead_of_silently_ignored():
     assert failure.value.reason == 'invalid_schedule'
     assert failure.value.fields == ['charge_plans']
     assert changed_settings(settings, {'target_soc': 90}, 20)['charge_plans'] == settings['charge_plans']
+
+
+def test_goals_edited_from_an_older_list_do_not_replace_newer_ones():
+    before = daily_settings({'charge_plans': [once()]}, 20)
+    basis = plans_revision(before)
+    other = changed_settings(before, {'charge_plans': [once(), once('other', 8)], 'charge_plans_revision': basis}, 20)
+    assert [row['id'] for row in other['charge_plans']] == ['trip', 'other'] and 'charge_plans_revision' not in other
+    with pytest.raises(BackendError) as failure:
+        changed_settings(other, {'charge_plans': [once(target=90)], 'charge_plans_revision': basis}, 20)
+    assert failure.value.reason == 'goals_conflict'
+    # Other settings do not change the revision; without one (Home Assistant, older pages) nothing is compared.
+    assert plans_revision(changed_settings(other, {'target_soc': 50}, 20)) == plans_revision(other)
+    assert len(changed_settings(other, {'charge_plans': [once()]}, 20)['charge_plans']) == 1

@@ -40,13 +40,15 @@ class Integration:
     """What a device of an integration is, and the plugin that drives it (None: the generic one).
 
     ``sure`` False: the plugin is the best match but was not run with this integration; the device is
-    offered, never preselected. ``label`` names the device when maker and model say nothing."""
+    offered, never preselected. ``label`` names the device when maker and model say nothing. ``keys`` are pairs of a
+    field and the translation key of its entity, for names that say too little ("DC power" of a battery)."""
     kind: str
     plugin: str | None = None
     verified: bool = False
     seen: bool = False
     sure: bool = True
     label: str = ''
+    keys: tuple = ()
 
 
 # One table for every integration that is recognized; extend here. ``verified``: part of HA core 2026.12,
@@ -62,7 +64,11 @@ INTEGRATIONS = {
     'fronius_modbus': Integration(STORAGE, 'fronius'),
     'fronius': Integration(STORAGE, 'fronius_modbus', True),
     'solaredge': Integration(STORAGE, None, True),
-    'sma': Integration(STORAGE, None, True),
+    # A HACS integration has the same domain; its measurements fit too, its selections have other options.
+    'solaredge_modbus': Integration(STORAGE, 'solaredge_ha', True,
+                                    keys=(('soc', 'state_of_energy'), ('battery_power', 'dc_power'))),
+    # Reads the inverter's own web interface; the plugin needs Modbus TCP, which is off by default.
+    'sma': Integration(STORAGE, 'sma_modbus', True, sure=False),
     'solarman': Integration(STORAGE, None, True),
     'growatt_server': Integration(STORAGE, None, True),
     'goodwe': Integration(STORAGE, None, True),
@@ -686,6 +692,12 @@ def _storage(device, registries, battery_soc):
         row.key for row in factory.configuration if row.kind == 'entity' and row.required)
     domains = {row.key: row.domains for row in factory.configuration if row.domains} if factory is not None else {}
     values, complete = fill(device, STORAGE_ROLES, keys, domains)
+    named = {key: [row.entity_id for row in device.rows if row.domain == 'sensor' and row.key == translation_key]
+             for key, translation_key in (known.keys if known else ()) if key in keys}
+    # Only together: another device of the integration can have one of them for something else.
+    if all(len(found) == 1 for found in named.values()):
+        values.update({key: found[0] for key, found in named.items()})
+    complete = complete or all(key in values for key in keys)
     if known is None and 'soc' in keys and 'soc' not in values:
         return None  # Its state of charge is a limit or belongs to something else.
     # A plugin talking to the device itself needs its address; the dashboard battery is sure.
@@ -881,11 +893,20 @@ def _choice(entity_id, state):
     return options, state.state if state is not None and state.state in options else ''
 
 
+def registry_text(*values):
+    """The first of these registry values as text, empty when there is none.
+
+    Home Assistant does not enforce text there: some integrations store a number (a model ``16``, a unique id
+    ``12345``). A ``0`` is a value too."""
+    return next((str(value) for value in values if value is not None and value != ''), '')
+
+
 def records(hass):
     """Device and entity records of Home Assistant's registries and states (event loop, no I/O)."""
     from homeassistant.helpers import device_registry as dr, entity_registry as er
     # Home Assistant 2026.12 names the config entry of a device ``config_entry_id``; before, the primary one.
-    devices = [DeviceRecord(row.id, row.name_by_user or row.name or '', row.manufacturer or '', row.model or '',
+    devices = [DeviceRecord(row.id, registry_text(row.name_by_user, row.name), registry_text(row.manufacturer),
+                            registry_text(row.model),
                             row.config_entry_id if hasattr(row, 'config_entry_id') else row.primary_config_entry,
                             _hardware_ids(row))
                for row in dr.async_get(hass).devices]
@@ -897,8 +918,9 @@ def records(hass):
             row.entity_id, row.device_id, row.platform,
             attributes.get('device_class') or row.device_class or row.original_device_class,
             attributes.get('unit_of_measurement') or row.unit_of_measurement,
-            str(attributes.get('friendly_name') or row.name or row.original_name or ''),
-            row.translation_key or '', getattr(row.entity_category, 'value', row.entity_category),
+            registry_text(attributes.get('friendly_name'), row.name, row.original_name),
+            registry_text(row.translation_key), getattr(row.entity_category, 'value', row.entity_category),
             row.disabled_by is not None,
-            *_choice(row.entity_id, state) if row.domain == 'select' else (), unique_id=row.unique_id or ''))
+            *_choice(row.entity_id, state) if row.domain == 'select' else (),
+            unique_id=registry_text(row.unique_id)))
     return devices, entities

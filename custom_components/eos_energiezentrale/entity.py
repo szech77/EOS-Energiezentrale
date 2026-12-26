@@ -1,4 +1,6 @@
 """Shared identity for native Home Assistant entities."""
+from contextlib import contextmanager
+
 from homeassistant.const import EntityCategory
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -29,6 +31,20 @@ OWN_NAMES = frozenset({
     'shadow_battery', 'shadow_vehicle'})
 
 
+@contextmanager
+def change_errors(message):
+    """Tell Home Assistant why a change was refused, or that it was not confirmed (``message``)."""
+    try:
+        yield
+    except BackendError as error:
+        # Reason and field names come from fixed allow-lists, never from submitted values.
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key='invalid_settings',
+                                     translation_placeholders={'reason': error.reason,
+                                                               'fields': ','.join(error.fields)}) from error
+    except (ValueError, OSError, TimeoutError) as error:
+        raise HomeAssistantError(message) from error
+
+
 class EnergyEntity(CoordinatorEntity):
     _attr_has_entity_name = True
 
@@ -55,6 +71,10 @@ class EnergyEntity(CoordinatorEntity):
         if context is not None and context.parent_id:
             return 'entity:automation'
         return 'entity:user' if context is not None and context.user_id else 'entity:system'
+
+    async def change_setting(self, value):
+        with change_errors('Setting change was not confirmed'):
+            await self.coordinator.async_change(settings={self.key: value}, source=self.change_source())
 
     @property
     def available(self):
@@ -86,15 +106,8 @@ class ApplianceEntity(EnergyEntity):
         return super().available and self.row is not None
 
     async def change(self, **values):
-        try:
+        with change_errors('Appliance change was not confirmed'):
             await self.coordinator.async_appliance_change(self.identity, values, source=self.change_source())
-        except BackendError as error:
-            # Reason and field names come from fixed allow-lists, never from submitted values.
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='invalid_settings',
-                                         translation_placeholders={'reason': error.reason,
-                                                                   'fields': ','.join(error.fields)}) from error
-        except (ValueError, OSError, TimeoutError) as error:
-            raise HomeAssistantError('Appliance change was not confirmed') from error
 
 
 def add_entities(async_add_entities, entities):

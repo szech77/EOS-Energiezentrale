@@ -15,6 +15,7 @@ from ..sdk.contracts import (
 from ..sdk.states import ENTITY
 from ..sdk.parameters import parameters
 from ..sdk.device_io import ScopedHardwareAdapter
+from ..sdk.write_report import entity_names
 
 _LOGGER = logging.getLogger(__name__)
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,47}\Z")
@@ -106,6 +107,9 @@ class PluginFactory:
             error.plugin_identifier = self.info.identifier
             raise
         scoped_adapter.bind(plugin.ids.values())
+        if self.info.kind != 'inverter':
+            names = entity_names(plugin.ids)
+            scoped_adapter.on_write = lambda entity, value: plugin.written(names[entity], value)
         return plugin
 
 

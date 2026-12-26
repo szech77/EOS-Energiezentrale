@@ -56,6 +56,11 @@ class ApplianceCase(HomeAssistantCase):
     def written(self):
         return self.eos.set_home_appliances.call_args.args
 
+    async def counted(self):
+        """The commands the write monitor counted as [(device, setting, value)]."""
+        data = await self.hass.async_add_executor_job(self.coordinator.write_monitor.monitor.read)
+        return [(device, setting, value) for _, device, setting, value in data['recent']]
+
 
 class ApplianceTests(ApplianceCase):
     async def test_without_appliances_eos_is_never_asked(self):
@@ -141,6 +146,35 @@ class ApplianceTests(ApplianceCase):
         self.app.set_armed.side_effect = TimeoutError
         await self.client.request('control', {'enabled': False})
         self.assertFalse(self.coordinator.data['appliances'][0]['auto'])
+
+    async def test_switching_is_counted_but_not_a_refused_command(self):
+        await self.send(save=DISHWASHER)
+        await self.send(start='dishwasher')
+        await self.settle()
+        await self.send(finish='dishwasher')
+        await self.settle()
+        counted = await self.counted()
+        self.assertEqual(counted[0], ('appliance:dishwasher', 'switch', 'true'))
+        self.assertEqual(len(counted), len(self.calls))
+        self.refuse = True
+        await self.send(start='dishwasher')
+        await self.settle()
+        self.assertEqual(await self.counted(), counted)
+        report = await self.client.request('writes', {})
+        self.assertEqual([(row['key'], row['name']) for row in report['result']['devices']],
+                         [('appliance:dishwasher', 'Dishwasher')])
+
+    async def test_a_command_without_an_answer_is_counted(self):
+        hanging = asyncio.Event()
+
+        async def hang(_):
+            await hanging.wait()
+        self.hass.services.async_register('input_boolean', 'turn_on', hang)
+        await self.send(save=DISHWASHER)
+        with patch('custom_components.eos_energiezentrale.bridge.appliances.COMMAND_TIMEOUT_S', .1):
+            await self.send(start='dishwasher')
+            await self.settle()
+        self.assertEqual(await self.counted(), [('appliance:dishwasher', 'switch', 'true')])
 
     async def test_a_changed_setting_keeps_the_appliances_in_the_snapshot(self):
         await self.send(save=DISHWASHER)
@@ -388,6 +422,12 @@ class ProgramStartTests(ApplianceCase):
         waiting = [line for line in logs.output if 'appliance_waiting' in line]
         self.assertEqual([('active' in line, 'resolved' in line) for line in waiting], [(True, False), (False, True)])
         self.assertTrue(all('appliance_not_ready' in line or 'resolved' in line for line in waiting))
+
+    async def test_a_program_start_is_counted_with_its_program(self):
+        await self.due()
+        await self.poll(self.coordinator)
+        await self.settle()
+        self.assertEqual(await self.counted(), [('appliance:dishwasher', 'program', f'"{PROGRAM}"')])
 
     async def test_a_refused_program_start_is_reported_without_the_message_and_not_repeated(self):
         await self.due()

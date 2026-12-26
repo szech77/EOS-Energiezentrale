@@ -12,6 +12,7 @@ import { createPvWeatherStore, PV_WEATHER_STORE } from '@/stores/pvWeather'
 import { createSettingsStore, SETTINGS_STORE, type SettingsSnapshot } from '@/stores/settings'
 import { createStatusStore, STATUS_STORE } from '@/stores/status'
 import { createUsageStore, USAGE_STORE, type Preferences } from '@/stores/usage'
+import { createWritesStore, WRITES_STORE } from '@/stores/writes'
 import type { DeviceSnapshot, PanelHistory } from '@/types/device'
 import type { Host, PanelSnapshot } from '@/types/host'
 import type { OverviewSnapshot } from '@/types/overview'
@@ -26,6 +27,7 @@ import OverviewView from '@/views/OverviewView.vue'
 import PvWeatherView from '@/views/PvWeatherView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import UsageView from '@/views/UsageView.vue'
+import WritesView from '@/views/WritesView.vue'
 import DayBalance from '@/components/overview/DayBalance.vue'
 import type { Report } from '@/types/usage'
 import type { TestContext } from './host'
@@ -227,4 +229,13 @@ export function mountAppliances(context: TestContext, id: string, toast: (messag
   const snapshot = shallowRef(context.getSnapshot() as unknown as DeviceSnapshot)
   const refreshing = { ...host, refresh: async () => { snapshot.value = context.getSnapshot() as unknown as DeviceSnapshot } }
   createApp({ render: () => h(AppliancesView, { snapshot: snapshot.value, toast }) }).provide(HOST, refreshing).mount(target(id))
+}
+
+/** The write monitor page; ``tick`` is the time of the panel snapshot. */
+export function mountWrites(context: TestContext, id: string) {
+  const store = createWritesStore(hostOf(context))
+  const tick = shallowRef(context.clock.now)
+  const app = createApp(defineComponent(() => () => h(WritesView, { tick: tick.value }))).provide(WRITES_STORE, store)
+  app.mount(target(id))
+  return { store, tick, app }
 }

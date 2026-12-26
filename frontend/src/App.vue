@@ -17,6 +17,7 @@ import { createPvWeatherStore, PV_WEATHER_STORE } from '@/stores/pvWeather'
 import { createSettingsStore, SETTINGS_STORE, type SettingsSnapshot } from '@/stores/settings'
 import { createStatusStore, STATUS_STORE } from '@/stores/status'
 import { createUsageStore, USAGE_STORE, type Preferences } from '@/stores/usage'
+import { createWritesStore, WRITES_STORE } from '@/stores/writes'
 import type { DeviceSnapshot } from '@/types/device'
 import type { OverviewSnapshot } from '@/types/overview'
 import type { StatusSnapshot } from '@/types/status'
@@ -30,6 +31,7 @@ import OverviewView from '@/views/OverviewView.vue'
 import PvWeatherView from '@/views/PvWeatherView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import UsageView from '@/views/UsageView.vue'
+import WritesView from '@/views/WritesView.vue'
 
 /**
  * The panel: title bar, status band and the page of the address hash. Every page reads the
@@ -68,6 +70,7 @@ provide(CAR_STORE, car)
 provide(PV_WEATHER_STORE, createPvWeatherStore(host, snapshot))
 provide(FORECASTS_STORE, createForecastsStore(host, snapshot, forecastLoader))
 provide(USAGE_STORE, usage)
+provide(WRITES_STORE, createWritesStore(host))
 provide(SETTINGS_STORE, settings)
 
 watch(route, (next, previous) => {
@@ -134,6 +137,7 @@ onBeforeUnmount(() => {
           <div id="forecasts-view"><ForecastsView v-if="app.viewFailure.value !== 'forecasts'" /></div>
         </section>
         <UsageView v-else-if="page.name === 'usage'" :key="page.report" :report-key="page.report" :tick="now" />
+        <WritesView v-else-if="page.name === 'writes'" :tick="now" />
         <section v-else-if="page.name === 'notices'" id="notices">
           <div id="notices-view"><NoticesView /></div>
         </section>

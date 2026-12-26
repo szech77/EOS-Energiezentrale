@@ -1,6 +1,7 @@
 """Battery-assisted PV starts, hysteresis, safety and unchanged opt-out behavior."""
 from datetime import timedelta
 from dataclasses import replace
+import logging
 from unittest.mock import Mock
 
 import pytest
@@ -9,7 +10,7 @@ from custom_components.eos_energiezentrale.energy.sdk.contracts import (
     BatteryFeatures, BatteryReading, WallboxFeatures, WallboxReading,
 )
 from custom_components.eos_energiezentrale.energy.control.settings import daily_settings
-from helpers.common import NOW
+from helpers.common import NOW, instruction
 from helpers.controller import export_positive_meter
 
 
@@ -97,6 +98,17 @@ def test_interruption_resets_the_surplus_wait(control):
     control.box.charge.assert_not_called()
     sample(control,120)
     assert control.app.pv_support.active
+
+
+def test_the_storage_log_names_pv_support_as_the_reason_for_a_blocked_grid_charge(control,caplog):
+    caplog.set_level(logging.INFO,logger='custom_components.eos_energiezentrale')
+    control.plan=lambda generated=NOW:{'generated_at':generated.isoformat(),'instructions':[
+        instruction(NOW-timedelta(minutes=5),'FORCED_CHARGE',1.),
+        {**instruction(NOW-timedelta(minutes=5),'IDLE'),'resource_id':'ev1'}]}
+    start(control)
+    assert control.app.pv_support.active
+    lines=[record.getMessage() for record in caplog.records if record.getMessage().startswith('Storage control:')]
+    assert 'order=FORCED_CHARGE' in lines[-1] and 'charge=blocked' in lines[-1] and 'cut=pv_support' in lines[-1]
 
 
 @pytest.mark.parametrize('surplus,expected',[(149,False),(150,True),(200,True)])

@@ -18,7 +18,7 @@ from custom_components.eos_energiezentrale.energy.adapters.history import foreca
 from custom_components.eos_energiezentrale.energy.control.settings import Configuration, daily_settings
 
 from helpers.common import instruction, NOW, temporary_project_directory
-from helpers.controller import ControllerCase, OPTIONS, state, wallbox
+from helpers.controller import ControllerCase, OPTIONS, operate, state, wallbox
 
 
 class ControllerRequirements(ControllerCase):
@@ -314,11 +314,7 @@ class ControllerRequirements(ControllerCase):
         self.config.daily = daily_settings({"fast": True}, 20)
         self.app.set_armed(True)
         self.box.charge.side_effect = ValueError("Wallbox did not confirm current")
-        with (patch("custom_components.eos_energiezentrale.energy.control.controller.datetime") as clock,
-              patch("custom_components.eos_energiezentrale.energy.control.controller.monotonic", return_value=0),
-              patch.object(self.app.stop_event, "wait", side_effect=lambda _: self.app.stop_event.set())):
-            clock.now.return_value = NOW
-            self.app.run()
+        operate(self.app)
         result = self.app.snapshot(NOW)
         self.assertFalse(result["armed"])
         self.assertIn("runtime", result["errors"])
@@ -333,11 +329,7 @@ class ControllerRequirements(ControllerCase):
     def test_a_storage_command_briefly_lacking_confirmation_keeps_control_on(self):
         self.app.set_armed(True)
         self.battery.apply.side_effect = self.battery.release.side_effect = TimeoutError("late answer")
-        with (patch("custom_components.eos_energiezentrale.energy.control.controller.datetime") as clock,
-              patch("custom_components.eos_energiezentrale.energy.control.controller.monotonic", return_value=0),
-              patch.object(self.app.stop_event, "wait", side_effect=lambda _: self.app.stop_event.set())):
-            clock.now.return_value = NOW
-            self.app.run()
+        operate(self.app)
         # The next cycle sends the command again; control is neither paused nor switched off.
         self.assertTrue(self.app.armed)
         self.assertNotIn("runtime", self.app.errors)
@@ -352,20 +344,8 @@ class ControllerRequirements(ControllerCase):
         unacknowledged = ModbusError("Modbus write was not acknowledged", reason="not_acknowledged")
         self.battery.apply.side_effect = [unacknowledged, None]
         self.battery.release.side_effect = [unacknowledged, None]
-        cycles = []
-
-        def next_cycle(_):
-            # Stop after the second cycle; between them nothing else happens.
-            cycles.append(self.app.armed)
-            if len(cycles) == 2:
-                self.app.stop_event.set()
-
-        with (patch("custom_components.eos_energiezentrale.energy.control.controller.datetime") as clock,
-              patch("custom_components.eos_energiezentrale.energy.control.controller.monotonic", return_value=0),
-              patch.object(self.app.stop_event, "wait", side_effect=next_cycle),
-              patch.object(self.app, "remember_control") as remember):
-            clock.now.return_value = NOW
-            self.app.run()
+        with patch.object(self.app, "remember_control") as remember:
+            cycles = operate(self.app, cycles=2)
         sent = self.battery.apply.call_count + self.battery.release.call_count
         self.assertEqual(sent, 2)
         # Control stayed on through both cycles and was never switched off or persisted off.
@@ -386,19 +366,8 @@ class ControllerRequirements(ControllerCase):
         self.eos.plan.return_value = {"generated_at": NOW.isoformat(),
             "instructions": [instruction(NOW - timedelta(minutes=5), "FORCED_CHARGE", 1)]}
         self.battery.apply.side_effect = [GridChargeUnavailable(), None, GridChargeUnavailable(), None, None]
-        cycles = []
-
-        def next_cycle(_):
-            cycles.append(self.app.armed)
-            if len(cycles) == 2:
-                self.app.stop_event.set()
-
-        with (patch("custom_components.eos_energiezentrale.energy.control.controller.datetime") as clock,
-              patch("custom_components.eos_energiezentrale.energy.control.controller.monotonic", return_value=0),
-              patch.object(self.app.stop_event, "wait", side_effect=next_cycle),
-              patch.object(self.app, "remember_control") as remember):
-            clock.now.return_value = NOW
-            self.app.run()
+        with patch.object(self.app, "remember_control") as remember:
+            cycles = operate(self.app, cycles=2)
         modes = [call.args[0].mode for call in self.battery.apply.call_args_list]
         self.assertEqual(modes, ["grid_charge", "block_discharge"] * 2)
         held = self.battery.apply.call_args_list[1].args[0]
@@ -473,11 +442,7 @@ class ControllerRequirements(ControllerCase):
         self.app.set_armed(True)
         self.box.charge.side_effect = OSError("Connection lost while setting current")
         self.box.pause.side_effect = OSError("Charger still offline")
-        with (patch("custom_components.eos_energiezentrale.energy.control.controller.datetime") as clock,
-              patch("custom_components.eos_energiezentrale.energy.control.controller.monotonic", return_value=0),
-              patch.object(self.app.stop_event, "wait", side_effect=lambda _: self.app.stop_event.set())):
-            clock.now.return_value = NOW
-            self.app.run()
+        operate(self.app)
         result = self.app.snapshot(NOW)
         self.assertFalse(result["armed"])
         self.assertTrue(result["release_pending"])

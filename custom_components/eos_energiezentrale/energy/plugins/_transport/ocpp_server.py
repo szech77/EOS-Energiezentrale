@@ -17,7 +17,7 @@ from ocpp.exceptions import OCPPError as ProtocolError
 from ocpp.v16 import ChargePoint, call, call_result
 from ocpp.v16.enums import Action
 
-from ...sdk import HardwareAPIError, instant, number
+from ...sdk import HardwareAPIError, instant, number, report_write
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,6 +33,8 @@ SAMPLE_INTERVAL_S = 10   # meter value interval written during automatic setup
 BOOT_WAIT_S = 5          # wait for a spontaneous BootNotification before running setup
 PROFILE_FALLBACK_S = 180 # an unrenewed charging profile drops to 0 A after this
 CLOCK_SLACK_S = 60       # absolute profiles start this early; tolerates a charger clock running behind
+REBASE_S = 45            # only older charger times for this long: its clock was set back
+START_RETRY_S = 30       # a listener that could not start is opened again after this
 COMMAND_TIMEOUT_S = 10   # a command without an answer in this time counts as unconfirmed
 MEASURANDS = 'Power.Active.Import,Current.Offered'
 BOUNDARY_CONTEXTS = ('Transaction.Begin', 'Transaction.End')
@@ -213,7 +215,9 @@ class Server:
         # Freshness uses the local receipt time: charger clocks may be wrong or lag.
         self.watts = self.watts_at = self.watts_time = self.offered = self.limit = self.transaction = None
         self.last_seen = self.seen_at = None
-        self.charger_stamp = None
+        # Newest charger time so far and the receipt of it.
+        self.charger_stamp = self.stamp_at = None
+        self.failed_at = None
         self.finished_transactions = deque(maxlen=128)
         self.password = None
         self.closed = False
@@ -227,6 +231,8 @@ class Server:
         self.setup_state = 'pending'
         self.setup_task = None
         self.last_trigger = -1000.
+        #: Called with (setting, value) for each command the charger confirmed or may have received.
+        self.on_write = None
 
     # --- state helpers; callers hold self.changed ---
     def seen(self):
@@ -259,11 +265,14 @@ class Server:
         for block in blocks:
             stamp = instant(block.get('timestamp'))
             dated.append((stamp or utc_now(), block))
+        if self.stamp_at is not None and monotonic() - self.stamp_at >= REBASE_S:
+            # A single late block does not last this long; the charger clock was set back.
+            self.charger_stamp = None
         for stamp, block in sorted(dated, key=lambda item: item[0]):
             # Order by the charger's own clock, but never judge freshness by it.
             if self.charger_stamp is not None and stamp < self.charger_stamp:
                 continue
-            self.charger_stamp = stamp
+            self.charger_stamp, self.stamp_at = stamp, monotonic()
             values = [value for value in block.get('sampled_value', [])
                       if value.get('context') not in BOUNDARY_CONTEXTS]
             watts = power_watts(values, self.phases)
@@ -289,6 +298,11 @@ class Server:
     def start(self, password):
         if self.closed:
             raise OCPPError('OCPP listener is closed')
+        if (self.error is not None and self.thread is not None and not self.thread.is_alive()
+                and monotonic() - self.failed_at >= START_RETRY_S):
+            # The port may be free or the address available by now.
+            self.thread = self.error = None
+            self.ready.clear()
         if self.thread is None:
             self.password = password
             self.thread = Thread(target=self._run, name='EOS OCPP listener', daemon=True)
@@ -300,7 +314,7 @@ class Server:
         try:
             asyncio.run(self._serve())
         except Exception as error:
-            self.error = error
+            self.error, self.failed_at = error, monotonic()
             self.ready.set()
 
     async def _serve(self):
@@ -358,7 +372,7 @@ class Server:
             self.seen()
             self.status = 'unknown'
             self.watts = self.watts_at = self.offered = self.limit = None
-            self.charger_stamp = None
+            self.charger_stamp = self.stamp_at = None
             self.setup_state = 'pending'
         # Without a spontaneous BootNotification, configure the reconnected charger anyway.
         self.schedule_setup(delay=BOOT_WAIT_S)
@@ -440,13 +454,21 @@ class Server:
         return changed
 
     async def _change(self, key, value):
+        connected = self.session is not None
         try:
             result = await self._call(call.ChangeConfiguration(key=key, value=value))
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except ProtocolError:
             return False
-        return result.status in ('Accepted', 'RebootRequired')
+        except Exception:
+            if connected:  # The answer is missing; the charger may have applied the setting.
+                report_write(self.on_write, 'meter_config', key)
+            return False
+        accepted = result.status in ('Accepted', 'RebootRequired')
+        if accepted:
+            report_write(self.on_write, 'meter_config', key)
+        return accepted
 
     async def _trigger(self, message):
         if not self.remote_trigger or self.session is None:
@@ -486,7 +508,18 @@ class Server:
                 'startSchedule':start.isoformat(), 'chargingRateUnit':self.rate_unit,
                 'chargingSchedulePeriod':periods}})
 
+    def _report_command(self, message):
+        """Tell the write monitor which command went to the charger; never the RFID tag."""
+        if isinstance(message, call.RemoteStartTransaction):
+            report_write(self.on_write, 'remote_start', True)
+        elif isinstance(message, call.SetChargingProfile):
+            schedule = message.cs_charging_profiles['chargingSchedule']
+            limit = schedule['chargingSchedulePeriod'][0]['limit']
+            report_write(self.on_write, 'charging_profile', f"{limit:g} {schedule['chargingRateUnit']}")
+
     def request(self, message):
+        sent = []
+
         async def send():
             if self.session is None:
                 raise OCPPError('OCPP charge point is not connected', reason='ocpp_not_connected')
@@ -497,6 +530,7 @@ class Server:
                 unsafe = positive and not self.healthy_for_charging()
             if unsafe:
                 raise OCPPError('OCPP command requires healthy status and fresh measurements', reason='ocpp_unsafe_state')
+            sent.append(True)
             result = await self.session.call(message, suppress=False)
             if getattr(result, 'status', None) != 'Accepted':
                 raise OCPPError('OCPP command was rejected', reason='ocpp_command_rejected')
@@ -505,19 +539,25 @@ class Server:
             raise OCPPError('OCPP listener is unavailable')
         pending = asyncio.run_coroutine_threadsafe(send(), self.loop)
         try:
-            return pending.result(timeout=COMMAND_TIMEOUT_S)
+            result = pending.result(timeout=COMMAND_TIMEOUT_S)
         except OCPPError:
             pending.cancel()
             raise
         except TimeoutError:
             pending.cancel()
+            if sent:
+                report_write(self._report_command, message)
             raise OCPPError('OCPP command timed out', reason='ocpp_command_timeout') from None
         except ProtocolError:
             pending.cancel()
             raise OCPPError('OCPP command was rejected', reason='ocpp_command_rejected') from None
         except Exception:
             pending.cancel()
+            if sent:
+                report_write(self._report_command, message)
             raise OCPPError('OCPP command was not confirmed') from None
+        report_write(self._report_command, message)
+        return result
 
     def close(self):
         self.closed = True

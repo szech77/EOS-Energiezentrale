@@ -56,6 +56,26 @@ einer Änderung; Messwerte, Ziel-SoC und Abfahrtszeit werden nicht protokolliert
   Start ist erreicht, es wird mit voller Leistung geladen, auch ohne EOS-Plan).
   SoC, Ziel und Startzeit werden nicht protokolliert.
 
+Für den Speicher protokolliert die Integration als Information, was sie vorgibt und
+warum sie geplantes Netzladen kürzt, einmal je Änderung und höchstens alle 60 Sekunden:
+`Storage control: order=… mode=… charge=… discharge=… cut=… appliance_reserve=… shadow=…`.
+Leistungen, Ladestand und Grenzwerte stehen nicht darin.
+
+- `order`: die geplante EOS-Betriebsart; `mode`: der wirksame Speicherbefehl, `released`
+  für einen Speicher, der sich selbst regelt. Gibt die Energiezentrale den Speicher zurück,
+  etwa beim Ausschalten der Steuerung, steht dafür eine eigene Zeile (`order=None mode=released`).
+- `charge`, `discharge`: `blocked` (Vorgabe 0 W), `allowed` oder `own` (bei `released`).
+  Zeigt ein Victron GX #6 (Laden gesperrt), während hier `charge=allowed` steht, kommt die
+  Sperre nicht aus dem Befehl der Energiezentrale.
+- `cut`: warum geplantes Netzladen gekürzt oder gesperrt ist: `import_limit`
+  (Netzbezugsgrenze), `import_limit_hold` (wieder Platz, aber noch in der Haltezeit von
+  5 Minuten), `measurement_missing`, `eos_threshold` (die Lastspitzenschwelle von EOS kürzt
+  oder sperrt), `eos_grid_power` (EOS gibt keine Netzladeleistung frei), `pv_support`
+  (die PV-Unterstützung des Fahrzeugs sperrt das Laden), `max_soc`, `refused_by_storage`
+  oder `none`.
+- `appliance_reserve=True`: Bei der Kürzung zählt ein startendes Haushaltsgerät mit.
+- `shadow=True`: Probebetrieb, nichts wird gesendet.
+
 Änderungen an Einstellungen und Steuerung stehen als INFO mit ihrer Quelle im Log:
 `Charging mode changed: mode=<fast|pv|phase_auto|battery_pv_support|battery_pv_start>
 state=<on|off> scope=vehicle/<n> source=<quelle>` für die Schalter,
@@ -304,7 +324,7 @@ exception=…`. HTTP-Debugmeldungen der Profil-Endpunkte verwenden `eos_profile`
 `curve` (Verlustmodell anpassen) und `check` (physikalische Prüfung) protokollieren nichts. `check` rechnet nur mit den Angaben
 der Anfrage, greift nicht auf EOS zu und wartet nicht auf die Arbeitssperre; es läuft im Executor, damit eine große Karte
 die Ereignisschleife nicht blockiert. `curve` liest die Geräte aus EOS (für die Achse des Verlustmodells, die höchste C-Rate der
-Geräte, die die Kurve nutzen), unter der Arbeitssperre wie jede andere EOS-Abfrage und ebenfalls im Executor. Scheitert dieses Lesen,
+Geräte, die die Kurve nutzen), unter der eigenen Sperre der Kennfeld-Ansicht statt unter der Arbeitssperre und ebenfalls im Executor. Scheitert dieses Lesen,
 erscheint wie oben die Kennung `profiles` mit festen Fehlerdetails; die Kurve selbst ist reine Rechnung und verändert nichts.
 
 ## Plugin- und Konfigurationsfehler
@@ -346,6 +366,14 @@ nimmt ein freigegebenes Fahrzeug 60 Sekunden lang keine Leistung auf, steht jede
 Neustart mit simuliertem Ausstecken (höchstens zwei je Fahrzeugsitzung) als INFO-Eintrag
 `go-e simulated unplugging` mit Versuchsnummer und Fahrzeugzustand im Log,
 einschließlich, ob die go-e-Einstellung `sua` dafür eingeschaltet wurde.
+
+Das Plugin `generic` schaltet einen Shelly EV Charger, der auf das Auto wartet
+(`charger_wait`) und dessen Schalter schon „aus“ meldet, zum Beenden kurz ein und wieder
+aus. Der erste Versuch steht als INFO-Eintrag `Waiting charger is switched on and off` im
+Log. Wartet der Charger beim nächsten Versuch noch immer, folgt einmal die Warnung
+`Charger still waits for the vehicle`: Das Auto könnte trotz Stopp laden. Weitere Versuche
+erscheinen nicht, bis der Charger das Warten verlässt oder die Energiezentrale das Laden
+neu freigibt. Im Probebetrieb entfallen beide Einträge.
 
 Gibt die Wallbox seit drei Minuten bestätigt frei, will die Energiezentrale laden und
 nimmt das angeschlossene Fahrzeug höchstens 30 W auf, erscheint der Hinweis
@@ -576,6 +604,16 @@ which plan controls charging: `Vehicle goal sent to EOS: reason=…`,
 "as late as possible", `Vehicle late charging decision: state=<off|hold|charge>`.
 Measurements, target SoC, departure and the latest start time are not logged.
 
+For the storage it logs at INFO, once per change and at most every 60 seconds, what it
+commands and why planned grid charging is cut: `Storage control: order=… mode=…
+charge=<allowed|blocked|own> discharge=<allowed|blocked|own> cut=… appliance_reserve=…
+shadow=…`. `cut` is `import_limit`, `import_limit_hold` (room again, but within the hold time
+of 5 minutes), `measurement_missing`, `eos_threshold` (the peak shaving threshold of EOS cuts
+or blocks), `eos_grid_power` (EOS gives no grid charging power), `pv_support` (the battery
+support of a vehicle blocks charging), `max_soc`, `refused_by_storage` or `none`. Handing the
+storage back, for example when control is switched off, gets its own line
+(`order=None mode=released`). Powers, SoC and limits are not logged.
+
 Settings and control changes are logged at INFO with their source:
 `Charging mode changed: mode=<fast|pv|phase_auto|battery_pv_support|battery_pv_start>
 state=<on|off> scope=vehicle/<n> source=<source>` for the switches,
@@ -654,6 +692,13 @@ power for 60 seconds (at most two until the vehicle is unplugged or charges with
 power for 60 seconds; a brief "charging" report after a restart does not count) is logged at INFO as
 `go-e simulated unplugging` with attempt number and vehicle state, including whether
 the charger setting `sua` was switched on for it.
+
+To stop a Shelly EV charger that waits for the vehicle (`charger_wait`) while its switch
+already reports "off", the plugin `generic` switches it on and off again. The first attempt
+is logged at INFO as `Waiting charger is switched on and off`. If the charger still waits at
+the next attempt, the warning `Charger still waits for the vehicle` follows once: the vehicle
+may charge despite the stop. Further attempts are not logged until the charger leaves the
+waiting or the Energiezentrale releases the charge again. Shadow mode logs neither.
 
 If the wallbox has confirmed the release for three minutes, the Energiezentrale wants
 to charge and the connected vehicle takes at most 30 W, the warning notice
@@ -811,5 +856,5 @@ exception=…`. HTTP debug messages of the profile endpoints use `eos_profile`, 
 `curve` (fit the loss model) and `check` (physical check) log nothing. `check` computes only from the data of the request,
 does not access EOS and does not wait for the work lock; it runs in the executor so that a large map does not block the event
 loop. `curve` reads the devices from EOS (for the axis of the loss model: the highest C-rate of the devices that use the curve),
-under the work lock like every other EOS request and in the executor as well. If that read fails, the notice `profiles` appears
+under the map view's own lock instead of the work lock and in the executor as well. If that read fails, the notice `profiles` appears
 with fixed details as above; the curve itself is plain arithmetic and changes nothing.

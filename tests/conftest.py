@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from custom_components.eos_energiezentrale.bridge import speedwire
 from custom_components.eos_energiezentrale.energy.sdk import diagnostics as plugin_diagnostics
 
 # Fixtures shared by several test modules are registered here instead of imported per module.
@@ -34,7 +35,9 @@ def _local_only(host, *args, **kwargs):
 
 @pytest.fixture(autouse=True, scope='session')
 def no_external_network():
-    with patch('socket.getaddrinfo', _local_only):
+    # The search for SMA devices asks a port on this machine that nobody answers, without waiting.
+    with patch('socket.getaddrinfo', _local_only), patch.object(speedwire, 'TARGET', ('127.0.0.1', 9)), \
+            patch.object(speedwire, 'SEARCH_S', 0.02):
         yield
 
 

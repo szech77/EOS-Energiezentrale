@@ -32,9 +32,8 @@ class EnergyNumber(EnergyEntity, NumberEntity):
         return (self.coordinator.data or {}).get("settings", {}).get(self.key)
 
     async def async_set_native_value(self, value):
-        if value != int(value):
-            raise ValueError("Whole number required")
-        await self.coordinator.async_change(settings={self.key: int(value)}, source=self.change_source())
+        # A fraction is left to the validation of the settings, which names the field.
+        await self.change_setting(int(value) if value == int(value) else value)
 
 
 class ApplianceEnergy(ApplianceEntity, NumberEntity):

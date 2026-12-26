@@ -104,8 +104,8 @@ def test_only_a_manual_start_with_write_access_releases():
     assert bump['type'] == 'choice' and bump['options'] == list(release.BUMPS) and bump['default'] == 'patch'
     assert data['permissions'] == {'contents': 'read'}
     assert data['concurrency'] == {'group': 'release', 'cancel-in-progress': False}
-    # No environment approval: the start itself is the decision.
-    assert not any('environment' in job for job in jobs.values())
+    # The start itself is the decision; only known dependency advisories need an acceptance.
+    assert {key for key, job in jobs.items() if 'environment' in job} == {'dependency_findings'}
     verify = jobs['verify']
     assert verify['if'] == "github.repository == 'Akkudoktor-EOS/EOS-Energiezentrale'"
     assert verify['permissions'] == {'contents': 'read', 'actions': 'read'}
@@ -113,7 +113,7 @@ def test_only_a_manual_start_with_write_access_releases():
     assert 'test "$REF_TYPE" = branch' in check['run'] and 'tools/release.py verify-source' in check['run']
     assert check['env']['COMMIT'] == '${{ github.sha }}' and check['env']['BRANCH'] == '${{ github.ref_name }}'
     assert check['env']['CHANNEL'] == '${{ inputs.kind }}'
-    assert jobs['bundle']['needs'] == 'verify' and jobs['publish']['needs'] == ['verify', 'bundle']
+    assert 'verify' in jobs['bundle']['needs'] and jobs['publish']['needs'] == ['verify', 'bundle']
 
 
 def test_the_write_token_job_publishes_the_build_of_the_read_only_bundle_job():

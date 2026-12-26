@@ -4,7 +4,7 @@
  */
 import type { PanelSnapshot } from '@/types/host'
 
-export type ChargeState = 'disconnected' | 'read_only' | 'suspended' | 'overridden' | 'reached' | 'active' | 'no_plan'
+export type ChargeState = 'disconnected' | 'read_only' | 'suspended' | 'overridden' | 'fast_reached' | 'reached' | 'active' | 'no_plan'
 export type SegmentKind = 'pv' | 'battery' | 'grid' | 'pause' | 'ready'
 
 export interface ChargeSegment {
@@ -32,6 +32,8 @@ export interface ChargePlan {
   readonly state: ChargeState
   readonly soc?: number | null
   readonly target_soc?: number | null
+  /** Target of fast charging while it is on; it differs from that of the plan. */
+  readonly fast_target_soc?: number | null
   readonly departure?: string | null
   readonly end: string
   readonly generated_at?: string | null
@@ -39,6 +41,10 @@ export interface ChargePlan {
   readonly segments?: readonly ChargeSegment[]
   readonly curve?: readonly { readonly time: string; readonly soc: number }[]
   readonly reached_at?: string | null
+  /** Goal reached by the departure; unknown while the forecast ends before it, null without a departure. */
+  readonly goal_state?: 'reached' | 'missed' | 'unknown' | null
+  /** The wallbox charges the vehicle right now. */
+  readonly charging?: boolean
   readonly buffer_s?: number | null
   readonly pv_kwh: number
   readonly grid_kwh: number
@@ -126,6 +132,8 @@ export interface VehicleData {
   readonly settings: VehicleSettings
   readonly charge_plan?: ChargePlan | null
   readonly charge_plan_view?: readonly ChargeGoal[]
+  /** Changes with every saved change of the goals. */
+  readonly charge_plans_revision?: string
   readonly charge_target_soc?: number | null
   readonly assignment?: VehicleAssignment | null
   readonly plugins?: { readonly wallbox?: { readonly features?: { readonly phase_switching?: boolean } } }

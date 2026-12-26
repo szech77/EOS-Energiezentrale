@@ -649,16 +649,17 @@ function absenceKpis(l: Labels, absences: HeatAbsences | null | undefined): Kpi[
 }
 
 function heatTab(l: Labels, o: ForecastOverview, heat: HeatSection, w: TimeWindow): TabBody {
-  const { t, decimal } = l
+  const { t, decimal, format } = l
   const kpis: Kpi[] = absenceKpis(l, heat.absences)
   const charts: (ChartSpec | null)[] = []
   const several = heat.zones.length > 1
   for (const zone of heat.zones) {
     const name = several ? ` ${zone.zone_id}` : ''
-    const room = valueAt(zone.room_measured, o.generated_at)
+    const room = sampleAt(zone.room_measured ?? [], o.generated_at, Infinity)
     const target = zone.room_target.find(([time]) => time >= o.generated_at) ?? zone.room_target[0]
     const planned = (zone.power_planned ?? []).find(([time]) => time >= o.generated_at) ?? zone.power_planned?.[0]
-    if (room !== null) kpis.push(kpi(`room-${zone.zone_id}`, t('forecasts.room_now') + name, `${decimal(room, 1)} °C`))
+    // The last measurement may be days old when the sensor failed: its time belongs to the value.
+    if (room) kpis.push(kpi(`room-${zone.zone_id}`, t('forecasts.room_now') + name, `${decimal(room[1], 1)} °C`, t('forecasts.measured_at', { time: format.whenDated(room[0]) })))
     if (target) kpis.push(kpi(`target-${zone.zone_id}`, t('forecasts.room_target') + name, `${decimal(target[1], 1)} °C`, t('forecasts.at_time', { time: clock(l, target[0]) })))
     if (planned) kpis.push(kpi(`power-${zone.zone_id}`, t('forecasts.power_planned') + name, `${decimal(planned[1], 0)} W`, t('forecasts.at_time', { time: clock(l, planned[0]) })))
     charts.push(
@@ -702,12 +703,13 @@ function overviewTab(l: Labels, o: ForecastOverview, w: TimeWindow): TabBody {
     battery && isNumber(battery.current) ? kpi('ov-soc', t('forecasts.soc_now'), format.percentText(battery.current)) : null,
     temperature !== null ? kpi('ov-temp', t('forecasts.temp_now'), `${decimal(temperature, 1)} °C`) : null,
   ])
-  const days = new Map<number, { pv?: DayEnergy; load?: DayEnergy; price?: PriceDay }>()
+  // Labelled with the start of the day from EOS: a day may have 23 or 25 hours.
+  const days = new Map<number, { day: number; pv?: DayEnergy; load?: DayEnergy; price?: PriceDay }>()
   const entry = (day: number) => {
     const key = Math.round((day - o.today) / DAY)
     const known = days.get(key)
     if (known) return known
-    const created: { pv?: DayEnergy; load?: DayEnergy; price?: PriceDay } = {}
+    const created: { day: number; pv?: DayEnergy; load?: DayEnergy; price?: PriceDay } = { day }
     days.set(key, created)
     return created
   }
@@ -721,8 +723,8 @@ function overviewTab(l: Labels, o: ForecastOverview, w: TimeWindow): TabBody {
         id: 'ov-days',
         title: t('forecasts.table_overview'),
         head: [t('forecasts.col_day'), ...(columns[0] ? [t('forecasts.tab_pv')] : []), ...(columns[1] ? [t('forecasts.tab_load')] : []), ...(columns[2] ? [t('forecasts.tab_price')] : [])],
-        rows: dayRows.map(([offset, row]) => [
-          shortDay(l, o.today + offset * DAY),
+        rows: dayRows.map(([, row]) => [
+          shortDay(l, row.day),
           ...(columns[0] ? [row.pv ? format.kwh(row.pv.forecast_kwh) : '—'] : []),
           ...(columns[1] ? [row.load ? format.kwh(row.load.forecast_kwh) : '—'] : []),
           ...(columns[2] ? [row.price ? `${decimal(row.price.lowest, 1)} – ${decimal(row.price.highest, 1)} ${t('unit.price')}` : '—'] : []),

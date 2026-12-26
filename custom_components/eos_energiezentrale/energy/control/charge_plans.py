@@ -1,6 +1,8 @@
 """Validated vehicle goals and German holiday calendars, evaluated in the backend."""
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from hashlib import sha256
+import json
 import re
 
 import holidays
@@ -60,6 +62,11 @@ def validate_plans(rows):
         value['weekdays'] = sorted(set(value['weekdays']))
         result.append(value)
     return result
+
+
+def plans_revision(settings):
+    """Changes with every saved change of the goals; a page sends back the one its edits started from."""
+    return sha256(json.dumps(plans(settings), sort_keys=True).encode()).hexdigest()[:16]
 
 
 def plans(settings):

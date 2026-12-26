@@ -1,12 +1,12 @@
 """Classify dependency audit results and guard their manual acceptance.
 
-A failed pip-audit or npm audit stays a hard failure unless its report is complete and
-the failure is explained by known advisories only. Those advisories are reported as
-warnings and in the run summary; the CI then waits for a required reviewer of the
-protected environment to accept them for this run. If a required reviewer already
-dismissed every one of them in Code scanning as mitigated or a false positive, the run
-needs no manual acceptance. A scanner error, an incomplete report or a dependency that
-could not be audited is never accepted.
+Known advisories and an audit that failed for another reason are reported as warnings and
+in the run summary. The CI neither fails nor waits for them; the release workflow
+(``--repository``) waits for a required reviewer of the protected environment to accept
+them for this release. If a required reviewer already dismissed every one of them in Code
+scanning as mitigated or a false positive, the release needs no manual acceptance. A
+scanner error, an incomplete report or a dependency that could not be audited is never
+reported as clean: a release always asks the reviewer then, whatever was dismissed.
 """
 import argparse
 import json
@@ -108,12 +108,27 @@ def unique(advisories):
     return sorted(result, key=lambda item: (item["audit"], item["package"], item["id"]))
 
 
-def summary(advisories):
-    lines = ["## Dependency advisories awaiting acceptance", "",
-             "The audits completed and found only the known advisories below. "
-             "A required reviewer of the `dependency-findings` environment can accept them "
-             "for this run under **Review deployments**; **Reject** fails the required checks.", "",
-             "| Audit | Package | Version | Advisory | Fixed versions |", "| --- | --- | --- | --- | --- |"]
+def summary(advisories, release, errors=()):
+    if errors:
+        lines = ["## Incomplete dependency audit" + (" awaiting acceptance" if release else ""), "",
+                 "Not every dependency could be checked, so advisories may be missing below. "
+                 + ("A required reviewer of the `dependency-findings` environment can still accept this "
+                    "for this release under **Review deployments**; **Reject** ends it without a publication. "
+                    "To repeat the audit, reject and start the release again." if release else
+                    "This does not block this run; re-run the job to repeat the audit."), ""]
+        lines += [f"- {error}" for error in errors]
+        if not advisories:
+            return "\n".join(lines) + "\n"
+    elif release:
+        lines = ["## Dependency advisories awaiting acceptance", "",
+                 "The audits completed and found only the known advisories below. "
+                 "A required reviewer of the `dependency-findings` environment can accept them "
+                 "for this release under **Review deployments**; **Reject** ends it without a publication."]
+    else:
+        lines = ["## Known dependency advisories", "",
+                 "The audits completed and found only the known advisories below. They do not block "
+                 "this run; please check them. A release asks for their acceptance."]
+    lines += ["", "| Audit | Package | Version | Advisory | Fixed versions |", "| --- | --- | --- | --- | --- |"]
     lines += [f"| {item['audit']} | {item['package']} | {item['version']} | {item['id']} | {item['fix']} |"
               for item in advisories]
     return "\n".join(lines) + "\n"
@@ -123,7 +138,7 @@ def dismissed_summary(covered):
     lines = ["## Dependency advisories accepted through dismissed Code scanning alerts", "",
              "The audits completed and found only the known advisories below. A required reviewer "
              "of the `dependency-findings` environment dismissed each of them in Code scanning, so "
-             "this run needs no manual acceptance. Reopening an alert requires it again.", "",
+             "this release needs no manual acceptance. Reopening an alert requires it again.", "",
              "| Audit | Package | Version | Advisory | Alert | Dismissed by | Reason |",
              "| --- | --- | --- | --- | --- | --- | --- |"]
     lines += [f"| {item['audit']} | {item['package']} | {item['version']} | {item['id']} | "
@@ -132,12 +147,18 @@ def dismissed_summary(covered):
 
 
 def command_classify(args):
-    try:
-        advisories = unique(classify("pip-audit", args.pip_audit_outcome, args.pip_audit, pip_advisories)
-                            + classify("npm audit", args.npm_audit_outcome, args.npm_audit, npm_advisories))
-    except ValueError as error:
-        print(f"::error title=Dependency audit::{error}")
-        return 1
+    advisories, errors = [], []
+    for name, outcome, path, parser in (
+            ("pip-audit", args.pip_audit_outcome, args.pip_audit, pip_advisories),
+            ("npm audit", args.npm_audit_outcome, args.npm_audit, npm_advisories)):
+        try:
+            advisories += classify(name, outcome, path, parser)
+        except ValueError as error:
+            message = str(error)
+            errors.append(message if message.startswith(name) else f"{name}: {message}")
+    for error in errors:
+        print(f"::warning title=Incomplete dependency audit::{error}")
+    advisories = unique(advisories)
     for item in advisories:
         print(f"::warning title={item['audit']} advisory {item['id']}::"
               f"{item['package']} {item['version']}; fixed versions: {item['fix']}")
@@ -150,21 +171,22 @@ def command_classify(args):
             # Never an acceptance: without a verified dismissal the reviewer decides.
             print("::warning title=Dependency findings::Dismissed Code scanning alerts could not be "
                   f"checked ({type(error).__name__}); the advisories await manual acceptance")
-    dismissed = covered is not None and not missing
-    accept = bool(advisories) and not dismissed
-    if args.summary and advisories:
+    dismissed = covered is not None and not missing and not errors
+    accept = bool(advisories or errors) and not dismissed
+    if args.summary and (advisories or errors):
         with open(args.summary, "a", encoding="utf-8") as handle:
             if dismissed:
                 handle.write(dismissed_summary(covered))
             else:
-                handle.write(summary(advisories))
-                if covered is not None:
+                handle.write(summary(advisories, bool(args.repository), errors))
+                if missing:
                     handle.write("\nNot dismissed by a required reviewer of `dependency-findings`: "
                                  + ", ".join(item["id"] for item in missing) + "\n")
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
             handle.write(f"accept={'true' if accept else 'false'}\n")
             handle.write(f"dismissed={'true' if dismissed else 'false'}\n")
+            handle.write(f"incomplete={'true' if errors else 'false'}\n")
             handle.write("advisories=" + ",".join(item["id"] for item in advisories) + "\n")
     return 0
 
@@ -305,7 +327,7 @@ def main(argv=None):
     classify_parser.add_argument("--npm-audit", required=True)
     classify_parser.add_argument("--summary")
     classify_parser.add_argument("--github-output")
-    # With a repository, dismissals by required reviewers of the environment are checked.
+    # Release workflow: dismissals by required reviewers of the environment are checked.
     classify_parser.add_argument("--repository")
     classify_parser.add_argument("--environment", default="dependency-findings")
     guard = commands.add_parser("require-reviewers")

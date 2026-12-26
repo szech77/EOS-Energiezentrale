@@ -11,6 +11,7 @@ import re
 from ..sdk.values import instant, number
 from ..sdk.failures import BackendError
 from ..adapters.storage import save_json
+from .charge import charging_now
 
 BLOCKS = ('flow', 'plan')
 # Live tiles without parameters. Most show the snapshot as it is; cheapest window, PV tomorrow and
@@ -335,6 +336,7 @@ def _vehicle(data, consumer):
             'soc': number(live.get('car_soc')), 'range_km': number(live.get('car_range')),
             'range_estimated': live.get('car_range_source') == 'estimate',
             'connected': live.get('car_connected'), 'charging_w': number(live.get('car')),
+            'charging': charging_now(live),
             'target_soc': number(plan.get('target_soc', vehicle.get('charge_target_soc'))),
             'reached_at': plan.get('reached_at') if isinstance(plan.get('reached_at'), str) else None,
             'plan_state': plan.get('state') if isinstance(plan.get('state'), str) else None}

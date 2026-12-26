@@ -3,8 +3,9 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "cron"
-      cronjob: "0 8 * * *"
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
       timezone: "Europe/Berlin"
     open-pull-requests-limit: 5
     groups:
@@ -16,8 +17,9 @@ updates:
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
-      interval: "cron"
-      cronjob: "0 8 * * *"
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
       timezone: "Europe/Berlin"
     open-pull-requests-limit: 5
     ignore:
@@ -28,8 +30,9 @@ updates:
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:
-      interval: "cron"
-      cronjob: "0 8 * * *"
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
       timezone: "Europe/Berlin"
     open-pull-requests-limit: 5
     # Updates must still pass the 14-day minimum age used for the initial pins.

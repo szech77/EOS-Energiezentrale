@@ -71,6 +71,7 @@ class OCPPWallbox(WallboxDriver):
         from ._transport.ocpp_server import Server, OCPPError
         if self.server is None:
             self.server = Server(self.settings)
+            self.server.on_write = self.written
         password = self.settings['password'] or os.environ.get(self.settings['password_env'] or '', '')
         if not 16 <= len(password) <= 200:
             raise OCPPError('OCPP password is unavailable', reason='credential_unavailable', fields=('password_env',))
@@ -154,6 +155,10 @@ class OCPPWallbox(WallboxDriver):
         finally:
             with server.changed:
                 server.start_pending = False
+
+    def stop_holds(self):
+        # Without its own confirmed 0 A profile (after a reconnect or reboot) a vehicle could start.
+        return self.server is not None and self.server.limit == 0
 
     @plugin_operation('pause')
     def _pause(self, state):

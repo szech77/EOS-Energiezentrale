@@ -11,6 +11,7 @@ export const SEGMENT_COLORS: Readonly<Record<SegmentKind, string>> = { pv: 'sola
 const ALERTS: Partial<Record<ChargeState, readonly [string, string]>> = {
   suspended: ['crit', 'error'],
   overridden: ['warn', 'override'],
+  fast_reached: ['warn', 'info'],
   read_only: ['info', 'info'],
   disconnected: ['off', 'info'],
 }
@@ -81,6 +82,19 @@ export function createLabels(host: Host, format: Format, states: StateLabels) {
     win,
   })
 
+  /** Fast charging with its own target stops before the target of the plan. */
+  const stopsBelowPlan = ({ fast_target_soc: fast, target_soc: target }: ChargePlan) => isNumber(fast) && isNumber(target) && fast < target
+
+  const alertDetail = (plan: ChargePlan) => {
+    const { fast_target_soc: fast, target_soc: target, immediate_cost: immediate } = plan
+    if (plan.state === 'fast_reached') return t('car.alert_fast_reached', { fast: soc(fast) })
+    if (plan.state === 'overridden') {
+      if (stopsBelowPlan(plan)) return t('car.alert_overridden_below', { fast: soc(fast), soc: soc(target) })
+      if (immediate?.reached_at) return t('car.alert_overridden_at', { soc: soc(target), time: format.whenDated(immediate.reached_at) })
+    }
+    return t(`car.alert_${plan.state}`)
+  }
+
   return {
     range,
     /** SoC with its expected range: "70 % · ≈ 294 km". */
@@ -110,14 +124,12 @@ export function createLabels(host: Host, format: Format, states: StateLabels) {
         parts.push(t('car.summary_grid', { kwh: format.kwh(plan.grid_kwh), time: format.whenDated(plan.grid_from), price: format.price(plan.grid_price_ct) }))
       const text = [
         isNumber(plan.remaining_kwh) ? t('car.remaining', { kwh: format.kwh(plan.remaining_kwh) }) : '',
-        parts.length ? t('car.summary_plan', { parts: parts.join(t('car.summary_and')) }) : t('car.summary_none'),
+        parts.length ? t('car.summary_plan', { parts: parts.join(t('car.summary_and')) }) : plan.goal_state === 'unknown' ? '' : t('car.summary_none'),
+        plan.goal_state === 'missed' ? t('car.summary_late') : plan.goal_state === 'unknown' ? t('car.summary_horizon') : '',
       ]
-      const late = plan.departure && (!plan.reached_at || Date.parse(plan.reached_at) > Date.parse(plan.departure))
-      if (late) text.push(t('car.summary_late'))
       return text.filter(Boolean).join(' ')
     },
-    goalTags(live: VehicleLive): string[] {
-      const charging = isNumber(live.car) && live.car >= 100
+    goalTags(live: VehicleLive, charging: boolean): string[] {
       const range = currentRange(live)
       return [
         charging ? [format.power(live.car), phases(live.phases)].filter(Boolean).join(' · ') : '',
@@ -144,14 +156,11 @@ export function createLabels(host: Host, format: Format, states: StateLabels) {
     alert(plan: ChargePlan): ChargeAlert | null {
       const alert = ALERTS[plan.state]
       if (!alert) return null
-      const immediate = plan.immediate_cost?.reached_at
       return {
         tone: alert[0],
         severity: t(`car.sev_${alert[1]}`),
         title: t(`car.alert_${plan.state}_title`),
-        detail: plan.state === 'overridden' && immediate
-          ? t('car.alert_overridden_at', { soc: soc(plan.target_soc), time: format.whenDated(immediate) })
-          : t(`car.alert_${plan.state}`),
+        detail: alertDetail(plan),
         diagnose: plan.state === 'suspended',
       }
     },
@@ -197,10 +206,12 @@ export function createLabels(host: Host, format: Format, states: StateLabels) {
       const planned = plan.plan_cost, now = plan.immediate_cost, fast = plan.state === 'overridden'
       if (!planned && !now) return null
       const cheaper = planned && now ? planned.eur <= now.eur : Boolean(planned)
+      // Below the plan target the running fast charge is not what "charge now" costs: no box is the active one.
+      const active = fast && !stopsBelowPlan(plan)
       return {
         boxes: [
           cost(plan, t('car.compare_plan'), planned, false, !fast && cheaper),
-          cost(plan, t(fast ? 'car.compare_now_active' : 'car.compare_now'), now, true, fast),
+          cost(plan, t(active ? 'car.compare_now_active' : 'car.compare_now'), now, true, active),
         ],
         note: isNumber(plan.pv_price_ct) ? t('car.compare_note', { price: format.price(plan.pv_price_ct) }) : t('car.compare_note_free'),
       }

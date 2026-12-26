@@ -15,7 +15,7 @@ from custom_components.eos_energiezentrale.energy.control.devices import DeviceS
 from custom_components.eos_energiezentrale.energy.sdk.parameters import parameters
 from custom_components.eos_energiezentrale.flow.config_logging import configuration_failure, configuration_success
 from helpers.plugins import storage
-from helpers.common import NOW
+from helpers.common import NOW, own_records
 
 
 class Inverter(InverterDriver):
@@ -48,14 +48,16 @@ def test_missing_plugin_values_log_once_and_zero_readings_resolve_incident(caplo
     driver = Inverter()
     driver.value = InverterReading({'solar':Measurement(None,None),'inverter_ac':Measurement(0,NOW)})
     caplog.set_level(logging.INFO,logger='custom_components.eos_energiezentrale')
+    # A server task of an earlier test may report through asyncio at any time; it is not ours.
+    logging.getLogger('asyncio').error('Task was destroyed but it is pending!')
     assert driver.read({},NOW).measurements['solar'].value is None
-    assert len(caplog.records) == 1
+    assert len(own_records(caplog)) == 1
     assert 'plugin_measurements_incomplete' in caplog.text and 'test_inverter' in caplog.text
     driver.read({},NOW)
-    assert len(caplog.records) == 1
+    assert len(own_records(caplog)) == 1
     driver.value = InverterReading({'solar':Measurement(0,NOW),'inverter_ac':Measurement(0,NOW)})
     assert driver.read({},NOW).measurements['solar'].value == 0
-    assert 'resolved' in caplog.records[-1].message
+    assert 'resolved' in own_records(caplog)[-1].message
     assert not driver.telemetry_status
 
 
@@ -67,7 +69,7 @@ def test_stale_and_invalid_plugin_measurements_report_changed_causes(caplog):
     driver.value = InverterReading({'solar':Measurement(-1,NOW),'inverter_ac':Measurement(0,NOW)})
     driver.read({},NOW)
     assert driver.telemetry_status[0]['source_problems'][0]['reason'] == 'invalid_value'
-    assert 'changed' in caplog.records[-1].message
+    assert 'changed' in own_records(caplog)[-1].message
 
 
 def test_exception_still_propagates_with_private_details_removed(caplog):
@@ -95,7 +97,7 @@ def test_invalid_return_type_is_logged_without_weakening_plugin_contract(caplog)
 def test_charger_disconnection_is_valid_but_missing_connected_controls_are_logged(caplog):
     driver = Charger()
     driver.read({},NOW)
-    assert not caplog.records
+    assert not own_records(caplog)
     driver.value = WallboxReading(0,'connected',False,None,None,None,None,NOW)
     driver.read({},NOW)
     issue = driver.telemetry_status[0]
@@ -141,11 +143,11 @@ def test_plugin_parameter_failure_logs_field_name_and_recovers_without_values(ca
     except ValueError as error:
         for _ in range(2):
             configuration_failure(owner,'device_parameters',error,'test_inverter')
-    assert len(caplog.records) == 1
+    assert len(own_records(caplog)) == 1
     assert 'parameter' in caplog.text and 'port' in caplog.text and 'test_inverter' in caplog.text
     assert 'test-secret' not in caplog.text
     configuration_success(owner,'device_parameters')
-    assert 'resolved' in caplog.records[-1].message
+    assert 'resolved' in own_records(caplog)[-1].message
 
 
 def test_nrgkick_missing_credential_is_logged_despite_unavailable_return(monkeypatch, caplog):

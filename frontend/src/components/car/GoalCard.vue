@@ -11,7 +11,7 @@ const { host, labels } = useCarStore()
 
 const title = computed(() => labels.goalTitle(props.plan))
 const summary = computed(() => labels.summary(props.plan))
-const tags = computed(() => labels.goalTags(props.live))
+const tags = computed(() => labels.goalTags(props.live, props.plan.charging === true))
 </script>
 
 <template>

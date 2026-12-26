@@ -15,7 +15,7 @@ from custom_components.eos_energiezentrale.energy.accounting.report_values impor
     amount_values, current_day_values,
 )
 from custom_components.eos_energiezentrale.energy.views.presentation import measured_pv_energy, mode_timeline
-from helpers.common import NOW
+from helpers.common import NOW, own_records
 
 
 def test_backend_selects_pending_recovery_and_read_only_states():
@@ -43,9 +43,9 @@ def test_visible_source_notices_have_matching_safe_transition_logs(caplog):
     log = IssueLog()
     caplog.set_level(logging.INFO, logger='custom_components.eos_energiezentrale')
     log.update('state', notices)
-    assert len(caplog.records) == len(notices)
+    assert len(own_records(caplog)) == len(notices)
     log.update('state', notices)
-    assert len(caplog.records) == len(notices)
+    assert len(own_records(caplog)) == len(notices)
     source['sources']['solar']['reason'] = 'unit_invalid'
     log.update('state', view_state(state,NOW)['notices'])
     assert log.events[-1]['state'] == 'changed'
@@ -113,7 +113,7 @@ def test_issue_history_is_bounded_and_critical_stop_is_error(caplog):
         log.update('state',view_state({'errors':{'wallbox_stop':'StopUnconfirmed'}},NOW)['notices'])
         log.update('state',[])
     assert len(log.diagnostics()['history']) == 50
-    assert any(record.levelno == logging.ERROR for record in caplog.records)
+    assert any(record.levelno == logging.ERROR for record in own_records(caplog))
 
 
 def test_report_totals_merge_history_once_and_preserve_unknown_price_policy():

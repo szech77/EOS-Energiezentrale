@@ -13,9 +13,11 @@ wird die Tabelle angepasst.
 | Victron GX direct Modbus TCP | `victron_modbus` | ✅ An echter Hardware bestätigt | Victron GX mit ESS-Steuerung, stabil im Dauerbetrieb ([#33](https://github.com/Akkudoktor-EOS/EOS-Energiezentrale/issues/33)) |
 | NRGkick Gen2 local JSON API | `nrgkick_local` | ✅ An echter Hardware bestätigt | NRGkick Gen2 im Dauerbetrieb der Entwicklungsanlage, zusammen mit Fronius GEN24 |
 | Huawei SUN2000 with LUNA2000 / Modbus TCP | `huawei_modbus` | 🧪 Im Praxistest | SUN2000 mit LUNA2000 über SDongle; Steuerung stabil, vereinzelte Timeouts des SDongle ([#98](https://github.com/Akkudoktor-EOS/EOS-Energiezentrale/issues/98)). Zweite Anlage im Aufbau: SUN2000 10 kWp mit 10-kWh-Akku |
-| go-e Charger – lokale HTTP-API v2 | `goe_http_v2` | 🧪 Im Praxistest | Lesefehler und Ladeabbrüche aus dem Praxistest in v0.36.0 behoben, Bestätigung ausstehend ([#33](https://github.com/Akkudoktor-EOS/EOS-Energiezentrale/issues/33)). Zweite Anlage im Aufbau mit zwei Wallboxen und zwei Fahrzeugen |
+| go-e Charger – lokale HTTP-API v2 | `goe_http_v2` | ✅ An echter Hardware bestätigt | go-e Charger mit einem Fahrzeug seit 22.12.2026 im Regelbetrieb: geplantes Laden mit Pausen und Neustarts. Offen: Bestätigung, dass die in v0.36.0 behobenen Lesefehler und Ladeabbrüche einer anderen Anlage weg sind ([#33](https://github.com/Akkudoktor-EOS/EOS-Energiezentrale/issues/33)). Zweite Anlage im Aufbau mit zwei Wallboxen und zwei Fahrzeugen |
+| SMA storage / Modbus TCP | `sma_modbus` | Kurzer Hardwaretest | Sunny Tripower Smart Energy (STP10.0-3SE-40): Messwerte, Einrichtung, Lade- und Entladegrenzen, Netzladen; noch kein Dauerbetrieb, andere Bauarten offen |
 | Deye SUN-12K-SG04LP3-EU / Modbus TCP gateway | `deye_modbus` | Emulator | Hardwaretest steht aus |
-| SolarAssistant (Deye, Sunsynk, Sol-Ark) über Home Assistant | `solarassistant` | Simulierte Entitäten | Hardwaretest steht aus; Entitätsnamen und Optionstexte stammen aus einer Deye-Anlage und sind öffentlich nicht belegt |
+| SolarAssistant (Deye, Sunsynk, Sol-Ark) über Home Assistant | `solarassistant` | ✅ An echter Hardware bestätigt | Deye 12K mit 48-V-DIY-Akku seit 23.12.2026 im Regelbetrieb: Netzladen mit Ladeziel in Volt, Halten und Entladen. Offen: Erkennung der Entitäten, die SolarAssistant selbst anlegt (hier von Hand als MQTT-Entitäten angelegt), Ladeziel in Prozent, Entladen ins Netz, Sunsynk und Sol-Ark. Entitätsnamen und Optionstexte stammen aus dieser Anlage und sind öffentlich nicht belegt |
+| SolarEdge über Home Assistant (`solaredge_modbus`) | `solaredge_ha` | Kurzer Hardwaretest | Rund 40 Minuten mit fester Befehlsliste an einem SE10K, ohne EOS und ohne laufende Energiezentrale. Regelbetrieb steht aus |
 | OCPP 1.6J – direct connection | `ocpp` | Emulator | Kein Hardwaretest dokumentiert |
 | Victron GX (Home Assistant official) | `victron_gx` | Simulierte Entitäten | Hardwaretest steht aus |
 | Victron Venus MQTT / HACS | `victron_ha` | Simulierte Entitäten | Hardwaretest steht aus |
@@ -24,7 +26,7 @@ wird die Tabelle angepasst.
 | Generischer HA-Speicher / -Wechselrichter / -Wallbox | `generic` | Simulierte Entitäten | Verhalten hängt von den zugeordneten HA-Entitäten ab |
 | Schaltbare Steckdose (Ein/Aus, fester Ladestrom) | `switched_socket` | Simulierte Entitäten | Vorgesehen für ein mobiles Ladegerät an einer schaltbaren Steckdose, etwa Juice Booster an Sonoff POWR320D; Hardwaretest steht aus |
 
-Die PV-Varianten (nur lesend) von Fronius, Deye und Huawei teilen Verbindung und
+Die PV-Varianten (nur lesend) von Fronius, Deye, Huawei und SMA teilen Verbindung und
 Messwerte mit dem jeweiligen Speicher-Plugin und haben denselben Teststand.
 
 Zusätzlich im Aufbau ist eine Anlage mit mehreren Systemen: Huawei SUN2000 (10 kWp,
@@ -635,15 +637,166 @@ zurückgesetzt. Das geschieht auch, wenn nach einem Neustart noch eine Grenze vo
 0 W stehen geblieben ist. Andere Werte, die nicht vom Plugin stammen, bleiben
 unverändert. Die Leistungsgrenzen sind dauerhafte Einstellungen ohne Watchdog:
 Bricht Home Assistant ab, bleiben sie bis zur nächsten Rückgabe oder bis zur
-Änderung in der App bestehen. Arbeitsmodus, Time-of-Use-Zeitpläne,
+Änderung in der App bestehen. Nach einem Neustart erkennt das Plugin nur die Grenze 0 W als
+eigene; eine Teilgrenze, etwa 1500 W, bleibt stehen, wenn vor der Rückgabe kein neuer
+Befehl kam. Nach einem Absturz deshalb die Lade- und Entladeleistung in der App prüfen
+oder die Steuerung einmal ein- und wieder ausschalten. Arbeitsmodus, Time-of-Use-Zeitpläne,
 Backup-SoC und Netzparameter ändert das Plugin nicht.
 
-Die Implementierung ist mit einem lokalen Modbus-TCP-Geräteemulator geprüft. Ein
-Test an einem echten SUN2000 mit LUNA2000 steht aus. Vor dem Einschalten der
+Die Implementierung ist mit einem lokalen Modbus-TCP-Geräteemulator geprüft und an einem
+SUN2000 mit LUNA2000 im Praxistest (siehe Tabelle oben). Vor dem Einschalten der
 Steuerung sind Vorzeichen, erzwungene Ladung und deren Dauer sowie die Rückgabe
 am Gerät zu bestätigen.
 
 Quelle: Huawei, „Solar Inverter Modbus Interface Definitions“ (SUN2000).
+
+## SMA über Modbus TCP
+
+Das Plugin `sma_modbus` liest SMA-Wechselrichter und -Speicher lokal über das
+SMA-Modbus-Profil. Auf Wunsch begrenzt es Laden und Entladen des Akkus; ab Werk ist das
+aus, dann schreibt es keine Register.
+
+- **Speicher / Hybrid-Wechselrichter → SMA storage:** Hybridwechselrichter (Sunny
+  Tripower Smart Energy, Sunny Boy Smart Energy) und Batteriewechselrichter (Sunny Boy
+  Storage, Sunny Island).
+- **PV-Wechselrichter ohne Batterie → SMA inverter:** Sunny Boy, Sunny Tripower und
+  Hybridwechselrichter ohne Akku. Akkuregister fragt diese Variante im Betrieb nicht ab.
+  Hat ein Hybridwechselrichter doch einen Akku, sagt die Einrichtung das einmal an der
+  Adresse (Ladestand 30845 und Akkuspannung 30851 vorhanden): Er gehört dann unter
+  **Speicher**. Dieselbe Seite noch einmal abgesendet, wird er trotzdem als
+  PV-Wechselrichter gespeichert.
+
+Welche Bauart antwortet, erkennt das Plugin an der Geräteklasse (30051): 8001
+PV-Wechselrichter, 8007 Batteriewechselrichter, 8009 Hybridwechselrichter. Passt sie
+nicht zur gewählten Variante, liest es keine Messwerte (`device_identity`).
+
+**Voraussetzungen**
+
+- Der **Modbus-TCP-Server** muss am Gerät eingeschaltet sein. Das braucht je nach Gerät
+  die Installateur-Anmeldung auf der Weboberfläche des Wechselrichters.
+- Feste IP-Adresse im lokalen Netz.
+- Für Netz- und Hauswerte ein SMA Energy Meter oder Sunny Home Manager, den der
+  Wechselrichter kennt.
+
+**Adresse:** Liest die Home-Assistant-Integration `sma` das Gerät schon, übernimmt die
+Einrichtung dessen Adresse aus ihr. Sonst sucht sie einmal: Die Seite für ein neues SMA-Gerät nimmt
+die SMA-Geräte aus der DHCP-Erkennung von Home Assistant und sendet eine Multicast-Anfrage
+(SMA Speedwire, UDP an 239.12.255.254, Port 9522). Vorgeschlagen werden die Geräte, deren
+Port 502 offen ist; bei mehreren als Auswahlliste. Bereits eingerichtete Adressen fehlen darin;
+ist nur ein solches Gerät zu finden, sagt die Seite das. Die Suche erreicht nur das eigene
+Netzsegment, nutzt die in Home Assistant freigegebenen Netzwerkkarten und findet nichts, solange
+der Modbus-TCP-Server am Gerät aus ist oder Home Assistant in einem Container ohne Host-Netzwerk
+läuft. Die Adresse lässt sich immer von Hand eintragen. Geprüft ist die Suche an einem Sunny
+Tripower Smart Energy.
+
+Bei einem Speicher steht die Adresse am Anfang. Danach liest die Einrichtung Größe, größte Lade- und
+Entladeleistung und die Bauart (Hybrid oder eigener Batteriewechselrichter) vom Gerät und füllt damit
+die **Eckdaten** aus. Misst es gerade Leistung am Netzanschluss und hat das Haus noch keine Netzquelle,
+ist **Misst den Netzanschluss** vorgeschlagen. Alle Werte lassen sich ändern. Die erste Einrichtung mit nur
+einer Seite übernimmt den Netzanschluss ohne eigene Frage; er lässt sich danach unter **Messwerte** ändern.
+Zwei Geräte unter derselben Adresse brauchen verschiedene Ports oder Modbus-Adressen.
+
+| Parameter | Bedeutung |
+| --- | --- |
+| `host` | Lokale IP / Hostname des Wechselrichters. |
+| `port` | Modbus-TCP-Port, Vorgabe 502. |
+| `unit_id` | Modbus-Adresse des Geräts, Vorgabe 3. |
+| `grid_meter_enabled` | Netz- und Hauswerte bereitstellen. In der Geräteliste bestimmt dies die Auswahl der gemeinsamen Netzzählerquelle. |
+| `remote_control` | Nur Speicher: Steuerung erlauben, Vorgabe aus. |
+| `grid_charge_supported` | Nur Speicher, nur mit `remote_control`: Laden aus dem Netz erlauben, Vorgabe aus. Fällt Home Assistant dabei aus, lädt der Akku weiter, siehe unten. |
+
+**Messwerte**
+
+| Wert | Register |
+| --- | --- |
+| PV-Leistung | 30773, 30961 und 30967 (Eingänge A bis C); 0 W bei einem Batteriewechselrichter |
+| AC-Leistung | 30775 mit Vorzeichen |
+| Netzleistung | 30865 (Bezug) minus 30867 (Einspeisung) |
+| Ladestand | 30845 |
+| Akkuleistung | 31393 (Laden) minus 31395 (Entladen) |
+| Höchstwerte des Akkus | 40189 (Laden), 40191 (Entladen) |
+
+Fehlen 31393/31395, gilt bei einem Batteriewechselrichter die AC-Leistung, bei einem
+Hybridwechselrichter Akkustrom mal Akkuspannung (30843, 30851). Meldet das Gerät für einen
+Wert „keine Zahl“, fehlt er und wird nicht als 0 ausgegeben. Ausnahme: Ist das Gerät laut
+30201 aus (303), etwa ein PV-Wechselrichter nachts, sind PV- und AC-Leistung 0 W. Ein Sunny
+Tripower Smart Energy bleibt nachts an (307) und meldet für PV 0 W (gemessen). Meldet
+der Akku einen Fehler (31391 = 35), gibt es weder Ladestand noch Akkuleistung.
+
+Der Hausverbrauch ist AC-Leistung plus Netzbezug; bis −200 W gilt die Summe als 0 W.
+Speist ein weiterer Erzeuger ein, etwa ein Balkonkraftwerk, gehört er als eigener
+PV-Wechselrichter in die Geräteliste, sonst fehlt seine Leistung im Hausverbrauch.
+
+**Steuerung** (nur Speicher, `remote_control`)
+
+Der Wechselrichter regelt weiter selbst auf Eigenverbrauch, das Plugin setzt ihm dafür nur
+Grenzen:
+
+| Befehl | Wirkung |
+| --- | --- |
+| Grenzen | Höchste Lade- und Entladeleistung, höchstens die Höchstwerte des Akkus |
+| Entladen sperren | Entladen 0 W, Laden bleibt möglich |
+| Netzladen | Nur mit `grid_charge_supported`, siehe unten. Sonst sperrt die Steuerung stattdessen das Entladen und meldet das. |
+| Freigabe | Betriebsart 2424 und volle Grenzen, danach schreibt das Plugin nichts mehr |
+
+- Es schreibt immer den ganzen Satz: Betriebsart 40236 (Hybrid 1438, Batteriewechselrichter
+  2424), Laden 40793/40795, Entladen 40797/40799 und Netz-Sollwert 40801 = 0.
+- Die Vorgaben verfallen im Gerät: beim Sunny Tripower Smart Energy nach gut 5 Minuten (gemessen),
+  beim Sunny Boy Storage nach etwa 1 Minute (Nutzerberichte). Das Plugin erneuert sie alle 15 s
+  und sofort bei Änderungen ab 100 W sowie von und auf 0 W.
+  Fällt Home Assistant aus, regelt der Wechselrichter danach wieder selbst.
+- SMA warnt, dass zyklisches Schreiben dauerhaft gespeicherter Parameter den Flash-Speicher
+  zerstört, und nimmt Vorgaben zur Anlagensteuerung davon aus. Das Plugin schreibt nur die hier genannten
+  Steuervorgaben zyklisch und nie andere Einstellungen, auch nicht das Rückfallverhalten 41193/41195.
+  SMA kennzeichnet die gefährdeten Parameter in den Registerlisten der Geräte. In der Liste des
+  [Sunny Boy Storage 3.7–6.0 (V13)](https://files.sma.de/downloads/MODBUS-HTML_SBS3.7-6.0-10-V13.zip)
+  stehen alle acht Steuerregister als reine Sollwerte (WO) ohne diese Warnung und sind als
+  „Anlagensteuerobjekt“ gekennzeichnet, 41193 und 40210 tragen dagegen die Warnung.
+  Die Liste des [Sunny Tripower Smart Energy (V11)](https://files.sma.de/downloads/PARAMETER-HTML_STPxx-3SE-40_30109R_V11.zip)
+  führt nur 40149, 40151, 40795 und 40799, ebenfalls ohne Warnung. Dass die Werte nicht im Flash
+  liegen, sagt SMA nicht ausdrücklich.
+  Der Schreibmonitor zählt sie deshalb mit und warnt im Log, weil sie öfter als 48 Mal am Tag kommen.
+- Diese Register lassen sich nicht zurücklesen. Ob eine Grenze wirkt, prüft das Plugin an der
+  Akkuleistung: Liegt sie 60 s ohne Unterbrechung mehr als 300 W darüber, meldet es
+  `readback_mismatch`.
+- Gedacht für Sunny Tripower Smart Energy und Sunny Boy Storage. Geräte ohne diese Register
+  lehnen das erste ab, dann ist nichts verändert. Das berichten Nutzer vom Sunny Boy Smart
+  Energy. Ob der Sunny Island sie annimmt, ist offen.
+- **Nur ein Regler:** „Prognosebasiertes Laden“ im Sunny Portal ausschalten und keine zweite
+  Steuerung (evcc, FHEM) auf denselben Wechselrichter schreiben lassen.
+
+**Netzladen** (`grid_charge_supported`, ab Werk aus, an einem Sunny Tripower Smart Energy kurz geprüft)
+
+- Das Plugin setzt die Leistung des Akkus: 40149 in W (negativ = Laden), dann 40151 = 802. Es
+  erneuert beides alle 15 s und bei Änderungen ab 100 W. Beim Ende schreibt es 40151 = 803 und
+  40149 = 0.
+- 40149 ist beim Sunny Tripower Smart Energy die Akkuleistung (gemessen: −1336 W ergaben etwa
+  1320 W Laden). PV-Leistung senkt den Netzbezug, nicht die Ladeleistung. Unter 100 W geplanter
+  Ladeleistung gelten nur die Grenzen mit gesperrtem Entladen.
+- Grenzen und Sollwert gelten nie gleichzeitig; vor dem Netzladen gibt das Plugin die Grenzen frei.
+  Grenzen direkt nach dem Ende des Netzladens übergeht der Sunny Tripower Smart Energy. Das Plugin
+  wiederholt sie deshalb 10 s lang in jedem Regelzyklus (alle 5 s), damit eine Entladesperre nach
+  wenigen Sekunden greift.
+- Es beendet das Netzladen selbst, wenn der Akku 20 s entlädt (beim Start 60 s, bis er der Vorgabe
+  einmal gefolgt ist), 60 s mehr als 300 W über der Vorgabe lädt oder 180 s gar nicht lädt (unter
+  95 % Ladestand). Danach hält die Steuerung den Ladestand und meldet das. Nach 15 Minuten versucht
+  das Plugin es erneut; folgt der Akku dreimal nacheinander gar nicht, erst wieder nach dem
+  Neuladen der Integration.
+- Lief beim Neustart von Home Assistant ein Netzladen, beendet es der erste Befehl danach oder
+  die Freigabe, auch wenn Netzladen inzwischen aus ist. Auch dann wiederholt das Plugin die Grenzen
+  10 s lang. Ist `remote_control` aus, schreibt das Plugin
+  nichts; dann läuft es weiter, bis der Akku voll ist oder das Gerät anders gestoppt wird.
+- **Achtung bei einem Ausfall:** Der Sollwert verfällt nicht wie die Grenzen. Ein Sunny Tripower Smart
+  Energy mit Rückfallverhalten „Werte halten“ (41193 = 2506) lud ohne weitere Befehle auch nach
+  7 Minuten unverändert weiter. Fällt Home Assistant während des Netzladens aus, lädt der Akku also
+  weiter, bis die Steuerung zurückkommt oder er voll ist.
+
+Quellen: SMA, Technische Informationen `SMAModbus-ennexOS-TI-en-11` und
+`SMAModbus-STPS-X-SI-X-TI-en-11`. Register und Verhalten der
+Steuerung stammen aus Projekten wie evcc und Nutzerberichten, nicht aus einer SMA-Zusage. Die
+Implementierung ist mit einem lokalen Geräteemulator geprüft. An einem Sunny Tripower Smart
+Energy (STP10.0-3SE-40) wurden Messwerte, Entladesperre, Entladegrenze, Netzladen und Freigabe
+jeweils kurz geprüft. Ein Dauerbetrieb und die anderen Bauarten stehen aus.
 
 ## SolarAssistant (Deye, Sunsynk, Sol-Ark) über Home Assistant
 
@@ -802,15 +955,9 @@ schreibt deshalb nur, was sich wirklich ändert:
   Wert wird danach erst nach sechs Stunden wieder geschrieben, sodass ein Wechselrichter, der
   zwischendurch aus war, trotzdem noch nachzieht (höchstens vier Schreibvorgänge am Tag und
   Einstellung statt 144). Ändert sich der Sollwert, wird er sofort geschrieben.
-- **Schreibzähler.** Die Diagnose der Integration führt je Gerät `writes`: je Tag und Einstellung
-  die Zahl der Schreibvorgänge (die letzten sieben Tage, nach Name der Einstellung, ohne Entitäten;
-  nach einem Neustart beginnt der Zähler neu). Ein vorhandener Diagnosesensor eignet sich nicht
-  dafür: Die Sensoren für Plan, Freigabe und bestätigte Grenzen sind je ein Schalter für die ganze
-  Regelung, der Probebetriebssensor zeigt nur den letzten Befehl und nur im Probebetrieb. Schreibt
-  das Plugin eine Einstellung an einem Tag öfter als 48 Mal, steht einmal je Einstellung und Tag
-  eine Warnung im Log (`SolarAssistant setting written … times today`). 48 ist das Doppelte des
-  Takts, den ein stündlicher Planwechsel erzeugt (24 am Tag), und kommt nur bei flatternden Werten
-  oder einem Wert vor, der nicht ankommt.
+- **Schreibzähler.** Die Befehle zählt wie bei allen Geräten der
+  [Schreibmonitor](DOCS.md#schreibbefehle-zählen), je Einstellung; er warnt auch im Log, wenn eine
+  Einstellung an einem Tag öfter als 48 Mal geschrieben wird.
 - Der Probebetrieb schreibt nichts und zählt nichts.
 
 Ein normaler Tag (Spannung schwankt um ±0,5 V, einmal Netzladen in der Nacht, einige Stunden
@@ -829,6 +976,117 @@ statt 388 Schreibvorgänge.
 - Ohne Plan oder bei veraltetem Ladestand gibt der Kern den Speicher zurück (Automatik). Eine
   Regel „nur mit frischem Ladestand über dem Minimum entladen“ gibt es im Kern nicht; mit
   Automatik entlädt der Wechselrichter bis zu seiner eigenen Grenze.
+
+## SolarEdge über Home Assistant
+
+Das Plugin `solaredge_ha` steuert einen SolarEdge-Speicher über die Entitäten der Integration
+**SolarEdge Modbus** (`solaredge_modbus`), die zu Home Assistant gehört. Die gleichnamige
+HACS-Integration benennt die Optionen anders: Mit ihr lassen sich die Messwerte lesen, ein Befehl wird
+abgelehnt, bevor etwas geschrieben ist.
+
+### Voraussetzungen
+
+- Nur eine Steuerung: Ein anderes Skript, das dieselben Einstellungen schreibt, muss aus sein.
+- Zum Netzladen muss die AC-Laderegel (`Storage AC charge policy`) das Laden aus dem Netz erlauben. Das
+  Plugin ändert sie nicht.
+- Höchste Lade- und Entladeleistung aus dem Datenblatt eintragen. Home Assistant nennt als Grenze 1 MW.
+
+### Messwerte
+
+| Feld | Entität | Hinweis |
+| --- | --- | --- |
+| `soc` | Akku, State of energy | in % |
+| `battery_power` | Akku, DC power | Laden positiv |
+| `inverter_dc` | Wechselrichter, DC power | optional; PV-Leistung = dieser Wert + Akkuleistung |
+| `inverter_ac` | Wechselrichter, Power | optional |
+| `grid` | Zähler, Power | optional; SolarEdge zählt Einspeisung positiv (`grid_power_sign`) |
+
+PV an einem zweiten Wechselrichter ist in der PV-Leistung nicht enthalten.
+
+### Was ein Befehl setzt
+
+Das Plugin nutzt den Steuermodus `remote_control` und den **Standardmodus** (`Storage default mode`). Der
+Befehlsmodus (`Storage command mode`) läuft nach einer Zeit ab, für die es keine Entität gibt.
+
+| Befehl von EOS | Standardmodus | Grenzen |
+| --- | --- | --- |
+| Grenzen (`limits`) | `maximize_self_consumption` | Laden und Entladen |
+| Halten (`limits` mit 0 W/0 W) | `solar_only` | – |
+| Entladen sperren, `block_discharge_with = discharge_limit` (Vorgabe) | `maximize_self_consumption` | Laden, Entladen 0 W; PV-Überschuss wird gespeichert |
+| Entladen sperren, `block_discharge_with = solar_only` | `solar_only` | – ; PV-Überschuss wird nicht gespeichert |
+| Netzladen (`grid_charge`) | `charge_from_solar_and_grid` | Laden |
+| Entladen ins Netz (`grid_discharge`, nur wenn erlaubt) | `discharge_to_maximize_export` | Entladen |
+| Rückgabe | unverändert; Steuermodus `maximize_self_consumption` | beide auf Höchstleistung |
+
+### Schreiben und Rückmeldung
+
+- Geschrieben wird nur, was abweicht, bei Grenzen erst ab `power_step_w`. 0 W und die Höchstleistung
+  werden immer genau gesetzt.
+- Home Assistant zeigt einen geschriebenen Wert sofort an, liest ihn aber nur alle fünf Minuten vom
+  Gerät. Als bestätigt gilt er deshalb erst nach `readback_timeout_s` (Vorgabe 360 s).
+- Der Wechselrichter antwortet auf einen Moduswechsel oft nicht rechtzeitig und führt ihn trotzdem aus.
+  Eine fehlende Antwort gilt daher nicht als Fehler; es entscheidet der nächste gelesene Wert.
+- Ein verlorener Wert wird höchstens dreimal wiederholt, danach nur alle sechs Stunden, mit einer Meldung. Ein
+  Standardmodus außerhalb von `remote_control` wird danach stündlich wiederholt, weil er sich nicht zurücklesen lässt.
+- Außerhalb von `remote_control` nimmt der Wechselrichter einen Standardmodus an, zeigt aber den alten weiter, bis
+  `remote_control` beginnt (an einem SE10K gemessen). Das Plugin schreibt den Standardmodus deshalb vor jedem Beginn
+  von `remote_control` und beginnt erst nach der Antwort darauf. Sonst könnte ein früheres Netzladen wieder anlaufen.
+- Netzladen und Entladen ins Netz beginnen erst, wenn die zugehörige Grenze angezeigt wird. Bleibt die
+  Antwort auf die Grenze aus, kann das bis zu fünf Minuten dauern.
+- Läuft schon ein Netzladen oder Entladen ins Netz, wird es zuerst beendet und erst danach eine Grenze erhöht,
+  auch bei der Rückgabe. Fehlt die Antwort auf eine neue, niedrigere Grenze, hält der Speicher (`solar_only`), bis
+  sie angezeigt wird. Ebenso hält er nach `solar_only`, Netzladen oder Entladen ins Netz, bis ein Entladelimit
+  von 0 W angezeigt wird. `remote_control` beginnt nie mit dem Netzladen eines früheren Befehls.
+- Nach einem Start oder Neuladen ist unbekannt, ob ein früherer Schreibvorgang noch unbestätigt ist. In den ersten
+  `readback_timeout_s` Sekunden schreibt das Plugin deshalb jede benötigte Einstellung einmal, auch wenn sie schon
+  richtig angezeigt wird: höchstens vier zusätzliche Schreibvorgänge je Start.
+
+### Grenzen
+
+- Das Plugin lief rund 40 Minuten beaufsichtigt an einem SE10K, mit fester Befehlsliste über die Entitäten dieser
+  Integration: Eigenverbrauch, Netzladen mit 1000 W (gemessen 998 bis 1000 W), zurück zum Eigenverbrauch, Entladen
+  sperren (0 W unter Last, mit PV-Überschuss weiter geladen), Ladelimit 500 W, Neustart des Plugins, Halten und
+  Rückgabe. Alle 18 Schreibvorgänge wurden beantwortet, keiner wiederholt.
+- Einzeln an demselben Gerät gemessen (Schreiben über die Entitäten dieser Integration, je Schritt rund eine Minute, Ladestand
+  91 %): Im Standardmodus `maximize_self_consumption` begrenzte das Entladelimit 500 W auf 499 W, 0 W sperrte das
+  Entladen, und PV-Überschuss wurde dabei weiter geladen. Das Ladelimit 300 W begrenzte auf 300 W. `solar_only`
+  hielt den Speicher auch bei PV-Überschuss auf 0 W.
+- Am selben Gerät, direkt über Modbus geschrieben: `solar_only` hielt rund 95 Minuten. `charge_from_solar_and_grid`
+  hielt 87 Minuten, ohne dass der Modus neu geschrieben wurde, und folgte dem Ladelimit (3000 W, dann 1500 W);
+  das Limit wurde in dieser Zeit einmal geändert.
+- Nicht an Hardware bestätigt: der Regelbetrieb mit EOS, Entladen ins Netz, das Verhalten bei fehlenden Antworten
+  und Ausfällen (nur simuliert), Grenzen über mehr als wenige Minuten, ein Modus über mehr als rund zwei Stunden ohne neues Schreiben
+  und das Verhalten nahe voll oder leer.
+- Der Wechselrichter nimmt zeitweise rund eine Minute lang keine Verbindung an. Das Plugin schreibt dann nichts,
+  der letzte Modus bleibt aktiv. Fehlen nur die Einstellungen, pausiert die Regelung nach rund
+  30 Sekunden, fehlen auch die Messwerte, nach rund einer Minute. Sie übernimmt den Speicher von selbst wieder, sobald
+  alles lesbar ist. Kommt der Wechselrichter kurz nach Beginn der Pause zurück, gibt sie den Speicher vorher einmal
+  zurück; das kostet einige zusätzliche Schreibvorgänge, und ein Netzladen kann einige Minuten unterbrochen sein. Fehlt
+  eine Entität ganz, gilt das als Fehler der Einrichtung und die Steuerung geht aus.
+- Mehrere Speicher als Gruppe: Fehlen bei einem auch die Messwerte, schaltet die Energiezentrale die Steuerung der
+  Gruppe aus, bis sie von Hand wieder eingeschaltet wird.
+- Befehle ohne Antwort zählt der [Schreibmonitor](DOCS.md#schreibbefehle-zählen) mit, weil sie den Wechselrichter
+  meist erreicht haben.
+- Fällt Home Assistant aus, bleibt der letzte Modus aktiv.
+- Keine Einspeisesperre bei negativem Preis.
+
+## Wiederholter Stopp der Wallbox
+
+Soll eine Wallbox nicht laden (kein Fahrzeug, kein Ladebedarf, zu wenig Überschuss), stoppt die
+Regelung sie einmal und wiederholt den Stopp nicht in jedem Zyklus. Das gilt nur, solange
+alles zusammen zutrifft:
+
+- Der letzte Befehl an diese Wallbox war ein erfolgreicher Stopp; seit diesem sind weniger als
+  15 Minuten vergangen (`STOP_REPEAT_S`).
+- Die aktuelle Messung zeigt sie gesperrt, mit Status „verbunden“ oder „getrennt“ und höchstens
+  30 W.
+- Das Gerät hält den Stopp selbst: go-e meldet `frc=1`, OCPP hat das eigene 0-A-Profil bestätigt.
+
+Sonst wird sofort gestoppt: wenn sie lädt, freigibt oder Leistung zieht, bei fehlender, alter
+oder widersprechender Messung, über der Netzbezugsgrenze, bei Rückgabe und Abschalten der
+Steuerung, nach Fehlern und nach einem Neustart. Nach 15 Minuten folgt der Stopp zur
+Absicherung erneut. Wird die Sperre am Gerät anders gelöst, sieht die Regelung das im nächsten
+Zyklus und stoppt dann.
 
 ## go-e Charger direkt über die lokale HTTP-API v2
 
@@ -952,8 +1210,12 @@ Regler. Das Plugin protokolliert jede Änderung dieser Werte als INFO-Eintrag
 `go-e charger status` und legt den letzten Stand in den Diagnosedaten unter
 `wallbox_status` ab (siehe [LOGGING.md](LOGGING.md)).
 
-Getestet mit lokalem HTTP-Geräteemulator und den nativen HA-Konfigurationsformularen.
-Ein Test mit realem go-e Charger und konkreter Firmware steht aus.
+Das Plugin nutzt keinen Lade-Watchdog: Fällt Home Assistant oder das Netzwerk während
+einer Freigabe aus, lädt das Fahrzeug mit dem letzten Strom weiter, bis es voll ist oder
+die Energiezentrale die Wallbox wieder erreicht. Die Netzbezugsgrenze gilt so lange nicht.
+
+Getestet mit lokalem HTTP-Geräteemulator und den nativen HA-Konfigurationsformularen;
+an einem echten go-e Charger im Regelbetrieb bestätigt (siehe Tabelle oben).
 
 Quellen: [Hersteller: lokale HTTP-API v2](https://github.com/goecharger/go-eCharger-API-v2/blob/main/http-en.md),
 [API-Felder](https://github.com/goecharger/go-eCharger-API-v2/blob/main/API_KEYS_FIRMWARE/apikeys-en.md),
@@ -1102,6 +1364,8 @@ die Fahrzeugdatenquelle konfigurieren.
    Anschluss geregelt. Jede weitere Wallbox benötigt einen eigenen Port; identische
    Listener werden in derselben Fahrzeugliste zurückgewiesen. Den gleichen Port
    nicht parallel mit einem anderen OCPP-Server verwenden.
+   Ist der Port belegt oder die Adresse beim Start noch nicht vorhanden, versucht es
+   das Plugin alle 30 Sekunden erneut.
 
 Für **WSS/TLS** beide optionalen Felder `tls_cert` und `tls_key` auf im
 HA-Prozess lesbare Zertifikat-/Schlüsseldateien setzen; die Wallbox muss der
@@ -1164,7 +1428,8 @@ die Steuerung wieder übernehmen.
 
 Das Alter von Messwerten bemisst das Plugin an der eigenen Empfangszeit, nicht an der
 Uhr der Wallbox; ab 120 Sekunden sind Leistungswerte ungültig. Den Zeitstempel der
-Wallbox nutzt es nur zur Reihenfolge, Momentaufnahmen zu Beginn und Ende eines
+Wallbox nutzt es nur zur Reihenfolge; kommen 45 Sekunden lang nur ältere Zeitstempel,
+wurde die Uhr der Wallbox zurückgestellt und ihre neue Zeit gilt. Momentaufnahmen zu Beginn und Ende eines
 Ladevorgangs werden für die Leistung ignoriert. Eine Gesamtleistung hat Vorrang vor
 Phasenwerten; Phasenwerte werden nur als vollständiger Satz für die konfigurierte
 Phasenzahl summiert. Ohne Ladevorgang meldet ein freier oder wartender Anschluss
@@ -1208,7 +1473,7 @@ Das Plugin `generic` bindet native HA-Entitäten oder Helfer an:
 | `phases` | Optional. Steuerung über `number`/`input_number`/`select`/`input_select`. Ohne Umschaltung ist auch ein `sensor` möglich. Werte 1 oder 3. |
 | `phase_feedback` | Tatsächliche Phasenanzahl aus `sensor`/`number`/`select`. Bei Phasen-Helfern und aktivierter Umschaltung erforderlich. |
 | `phase_switching` | Gibt die tatsächlich vorhandene Fähigkeit an. Bei `false` fordert der Regler keinen Phasenwechsel an. |
-| `status_map` | JSON-Objekt: gemeldeter Status → `connected`, `charging`, `wakeup`, `disconnected`, `unknown`, `unavailable` oder `error`. Groß-/Kleinschreibung der Eingänge wird normalisiert. |
+| `status_map` | JSON-Objekt: gemeldeter Status → `connected`, `charging`, `wakeup`, `disconnected`, `unknown`, `unavailable` oder `error`. Groß-/Kleinschreibung der Eingänge wird normalisiert. Die Vorgabe enthält auch die Zustände `charger_…` des Shelly EV Chargers. |
 
 `enable`, `current` und `phases` gehören zusammen: alle drei oder keines. Ohne sie wird
 die Wallbox nur gemessen und angezeigt (`WallboxFeatures.control` ist `False`): EOS plant
@@ -1240,6 +1505,43 @@ Beispiel für eine Wallbox mit fester Phasenanzahl:
   "phase_switching": false
 }
 ```
+
+### Shelly EV Charger („Top AC Portable“)
+
+Die Home-Assistant-Integration `shelly` liefert alle nötigen Entitäten; ein eigenes
+Plugin braucht der Charger nicht. Die Erkennung schlägt Leistung, Status, Freigabe und
+Strom vor, wenn Name oder Modell in Home Assistant auf eine Wallbox hinweist.
+
+| Feld | Entität der Integration `shelly` |
+| --- | --- |
+| `power` | Gesamtleistung (kW), nicht die Leistung einer Phase |
+| `status` | Zustand des Ladegeräts |
+| `enable` | Schalter „Wird geladen“ (startet und beendet das Laden) |
+| `current` | Strombegrenzung |
+| `phases` | Der Charger meldet keine Phasenanzahl und schaltet sie nicht um: Template-Sensor mit dem festen Wert 3 (einphasiger Anschluss: 1) anlegen, `phase_switching` auf `false`. |
+
+Voraussetzungen: `auto_charge` am Gerät ausschalten, sonst lädt das Auto sofort nach dem
+Einstecken. Keine zweite Steuerung (evcc, Shelly-App, Lastausgleich `auto_balance`) darf
+den Charger gleichzeitig schalten.
+
+Wartet der Charger auf das Auto (`charger_wait`), schaltet er seinen Schalter nach etwa
+zehn Sekunden selbst aus, beginnt aber trotzdem zu laden, sobald das Auto bereit ist. Ein
+weiteres „Aus“ ignoriert er dann. Das Plugin wertet diesen Zustand deshalb als freigegeben
+und schaltet zum Beenden kurz ein und wieder aus, höchstens alle 30 s. Das „Aus“ folgt auch, wenn
+das „Ein“ nicht bestätigt wird.
+
+Nach dem Ausschalten der Regelung wiederholt die Energiezentrale das nicht. Meldet der Charger
+dann weiter `charger_wait`, kann das Auto später trotzdem laden: Stecker ziehen oder den Schalter
+„Wird geladen“ in Home Assistant kurz ein- und wieder ausschalten.
+
+Geprüft an einem dreiphasigen Charger mit einem Mercedes EQE: An- und Abstecken erkannt,
+Laden mit 6 A (4,0 kW), 8 A (5,0 kW) und 16 A (10,4 kW), Beenden und Neustart. Das
+beschriebene Verhalten beim Warten zeigte Firmware 2.0.0 (Beta); mit 2.2.0 blieb der
+Schalter während 13 Sekunden Warten an. Nicht geprüft: einphasiger Anschluss,
+PV-Überschussladen, Störungen, Beenden während des Wartens mit 2.2.0.
+
+Quellen: [Shelly: Top AC Portable EV Charger](https://shelly-api-docs.shelly.cloud/gen2/Devices/ShellyX/XT1/TopACPortableEVCharger),
+[Home-Assistant-Integration `shelly`](https://www.home-assistant.io/integrations/shelly/).
 
 ## Schaltbare Steckdose (Ein/Aus, fester Ladestrom)
 
@@ -1318,6 +1620,9 @@ from ..sdk import (
 from ._transport.modbus_tcp import ModbusTCP
 ```
 
+Hält ein Plugin eine Verbindung offen, schließt es sie in `close()`; die Energiezentrale ruft
+die Methode nach der Rückgabe der Geräte auf (Standard: nichts zu tun).
+
 `energy/sdk/__init__.py` listet alle öffentlichen Namen. Andere Module unter `energy/`
 sind intern; `tests/tooling/test_architecture.py` weist Importe daraus in Plugins ab.
 Module und Pakete mit führendem `_` werden nicht als Plugin geladen.
@@ -1337,6 +1642,19 @@ Probebetrieb an, der Schreibzugriffe zurückhält und festhält (siehe `README.m
 Transport (Modbus, HTTP, OCPP) lässt das Attribut auf `False`; auch ein einzelner Schreibzugriff daran
 vorbei würde den Probebetrieb unterlaufen. Bestätigungen laufen über `confirmed_state`; im Probebetrieb
 kehrt es sofort mit dem gelesenen Zustand zurück.
+
+**Schreibbefehle zählen.** Die Seite **Schreibbefehle** zählt Befehle über `self.ha.set` von selbst;
+die Einstellung heißt wie der Schlüssel in `self.ids`. Ein Plugin mit eigenem Transport meldet jeden
+Befehl, den das Gerät bestätigt hat oder erreicht haben kann, mit `self.written(name, wert)`: nicht
+bei abgelehnten oder nie gesendeten Befehlen und nicht im Probebetrieb. `name` ist ein fester Name
+der Einstellung ohne Adressen oder Kennungen; seinen Text führen die Sprachdateien unter
+`writes.setting.<name>`. `written` wirft nie. Schreibt ein Treiber auf mehrere Geräte, liefert
+`write_sources()` sie als `(name, treiber)`. Nennt der Hersteller eine Haltbarkeit oder hält er
+Einstellungen im Arbeitsspeicher, steht das mit Quelle in `write_durability`
+(`WriteDurability(cycles=…, maker=…, source_url=…, volatile=…)`); ohne belegte Angabe bleibt der
+Vorgabewert, eigene Grenzen werden nicht erfunden. Bei Speichern warnt der Schreibmonitor im Log,
+wenn eine Einstellung an einem Tag öfter als 48 Mal befohlen wird (außer den Einstellungen in
+`volatile`); ein Plugin braucht dafür keinen eigenen Zähler.
 
 Ein Plugin mit eigenem Transport kann den Probebetrieb trotzdem anbieten, wenn es `shadow_capable = True`
 setzt (Klassenattribut von `WallboxDriver`). Es übergibt dann **jeden** Schreibzugriff zuerst an
@@ -1440,6 +1758,10 @@ freigegebenes, angeschlossenes Fahrzeug keinen Strom aufnimmt, mit einer festen 
 aus `energy/sdk/failures.py` (`IDLE_REASONS`) oder `None`. Die Energiezentrale nutzt
 sie nur für den Hinweis „Fahrzeug lädt trotz Freigabe nicht“; Fehler darin ändern die
 Regelung nicht.
+Optional ist auch `stop_holds(self)` ohne Geräteabfrage: Kann die Ladefreigabe im Messwert „aus“
+sein, ohne dass der eigene Stopp im Gerät gesetzt ist, liefert es dann `False`, und die Regelung
+stoppt erneut (siehe [Wiederholter Stopp der Wallbox](#wiederholter-stopp-der-wallbox)).
+Vorgabe ist `True`.
 Schaltet ein Wallbox-Plugin über einen HA-Schalter frei, beweist dessen „aus“ kurz nach dem
 Start noch keinen Stopp: Home Assistant zeigt den eigenen Start womöglich noch nicht.
 `PendingStart` aus `energy/sdk` merkt sich den eigenen Start (`begin()` vor dem Einschalten,
@@ -1487,6 +1809,8 @@ implementieren ausschließlich `_read(self, states, now) -> InverterReading`.
 `inverter_ac` und optional `grid`. `inverter_ac` ist vorzeichenbehaftete AC-Leistung
 des einzelnen Wechselrichters, kein Hausverbrauch. Die öffentliche Methode `read`
 bleibt auch hier unverändert; Schreibmethoden sind nicht Teil dieses Vertrags.
+Optional meldet `has_storage(self)` (Standard `False`), dass das Gerät einen Akku hat;
+die Einrichtung fragt das einmal lesend ab und verweist dann auf die Geräteart Speicher.
 Die IDs der Plugins sind je Geräteart eindeutig; `fronius_modbus` und `generic`
 dürfen daher sowohl als Speicher- als auch als PV-Plugin vorkommen.
 
@@ -1495,9 +1819,15 @@ der Anlage in `house_total`. Die gewählte Netzquelle darf damit einen direkten
 Hausverbrauch liefern. Ohne diese Kennzeichnung wird eine geräteweise aus Netz
 und Wechselrichterleistung abgeleitete Messung nicht als Standortsumme verwendet.
 
+Speicher können `nameplate(self)` implementieren und ein `BatteryNameplate` liefern (Größe, größte
+Lade- und Entladeleistung, Hybrid, misst den Netzanschluss; `None`, wo das Gerät nichts sagt). Die
+Einrichtung fragt es einmal, nachdem die Adresse feststeht, nur lesend, und schlägt die Werte vor.
+
 Speicher können `power_limits(self, states)` implementieren und aktuelle
 Hardwaregrenzen als Tupel `(max_charge_w, max_discharge_w)` melden. `None` verwendet
-die je Gerät konfigurierten Grenzen. Das Lesen darf keine Steuerbefehle auslösen;
+die je Gerät konfigurierten Grenzen. `grid_charge_available` (Standard `True`) ist `False`, solange der
+Speicher ein Netzladen mit `GridChargeUnavailable` ablehnen würde; ein Speicherverbund hält dann den Ladestand,
+ohne seine Geräte dazwischen freizugeben. Das Lesen darf keine Steuerbefehle auslösen;
 ungültige Grenzen verhindern neue Gruppenbefehle. Fronius-Modbus und der generische
 HA-Speicher melden ihre Register- beziehungsweise Leistungsentitätsgrenzen.
 

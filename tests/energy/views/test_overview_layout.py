@@ -216,7 +216,7 @@ def test_pv_tomorrow_and_the_vehicle_tile():
     values = live_values([{'id': 'pv_tomorrow'}, {'id': 'vehicle', 'consumer': 'car'}], data, NOW)
     assert values['pv_tomorrow::'] == {'available': True, 'kwh': 9.2, 'today_kwh': 5.5}
     assert values['vehicle::car'] == {'available': True, 'name': 'Leapmotor', 'soc': 57, 'range_km': 210,
-                                      'range_estimated': False, 'connected': True, 'charging_w': 3600, 'target_soc': 80,
+                                      'range_estimated': False, 'connected': True, 'charging_w': 3600, 'charging': True, 'target_soc': 80,
                                       'reached_at': '2026-12-07T05:30:00+00:00', 'plan_state': 'active'}
     fleet = {'features': {'car': True}, 'vehicles': [
         {'id': 'id4', 'name': 'VW ID.4', 'live': {'car_soc': 40, 'car_connected': False}, 'charge_plan': None},

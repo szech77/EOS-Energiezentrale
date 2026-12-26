@@ -149,6 +149,26 @@ describe('Forecasts view', () => {
     expect(all('.forecast-chart h3')).toEqual(['Raumtemperatur living', 'Heizleistung ac', 'Anwesenheit und Abtauen living'])
   })
 
+  it('says when the shown room temperature was measured', async () => {
+    const data = overview()
+    const [zone] = data.heat!.zones
+    const heat = { ...data.heat!, zones: [{ ...zone!, room_measured: [[NOW - 6 * 24 * HOUR, 17.4] as const] }] }
+    const { text } = open({ request: serve(answer({ overview: { ...data, heat } as never })) })
+    await flush()
+    await show('heat')
+    expect(text('.kpis')).toMatch(/17,4 °C\s*gemessen .*\d{1,2}:\d{2}/)
+  })
+
+  it('names the days after the end of summer time by their own date', async () => {
+    // Midnight in Berlin: the 25th has 25 hours.
+    const days = ['2026-10-23T22:00Z', '2026-10-24T22:00Z', '2026-10-25T23:00Z', '2026-10-26T23:00Z'].map(Date.parse)
+    const data = overview({ today: days[0]!, start: days[0]!, generated_at: days[0]! + 12 * HOUR, end: days[3]! + 24 * HOUR, load: null, price: null, battery: null, weather: null, heat: null })
+    const pv = { ...data.pv!, daily: days.map(day => ({ day, forecast_kwh: 10, without_learning_kwh: null })) }
+    open({ request: serve(answer({ overview: { ...data, pv } as never })) })
+    await flush()
+    expect([...table('Die nächsten Tage')!.querySelectorAll('tbody tr')].map(row => row.children[0]?.textContent?.match(/\d+\.\d+/)?.[0])).toEqual(['24.10', '25.10', '26.10', '27.10'])
+  })
+
   it('shows the running and the next stored absence in the heat tab', async () => {
     const { text } = open()
     await flush()

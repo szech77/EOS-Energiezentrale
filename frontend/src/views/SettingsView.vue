@@ -210,6 +210,9 @@ const STATES = [['BW', 'Baden-Württemberg'], ['BY', 'Bayern'], ['BE', 'Berlin']
           <p class="footnote">{{ t('settings.setup_info') }}</p>
           <Connections :eos-status="snapshot.eos_status" :history-status="historyStatus" :plugins="snapshot.plugins" :group="snapshot.battery_group" :zone="snapshot.zone" />
           <SourceDiagnostics :view="snapshot.source_diagnostics" :zone="snapshot.zone" />
+          <h2>{{ t('writes.title') }}</h2>
+          <p class="footnote">{{ t('writes.settings_info') }}</p>
+          <a class="plan-link" href="#writes">{{ t('writes.link') }}</a>
         </section>
       </div>
     </div>

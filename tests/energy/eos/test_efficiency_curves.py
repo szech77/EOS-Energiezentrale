@@ -14,7 +14,7 @@ from custom_components.eos_energiezentrale.energy.eos.efficiency_curves import (
 )
 
 from helpers.accounting import BATTERY_PROFILE, curves, INVERTER_PROFILE, sample
-from helpers.common import NOW, temporary_project_directory
+from helpers.common import NOW, own_records, temporary_project_directory
 
 
 # Curves of the EOS profiles generic-lfp and generic-hybrid (Akkudoktor-EOS/EOS).
@@ -165,10 +165,10 @@ def test_charging_at_low_power_stores_less_energy_than_at_medium_power(ledger, c
     assert charge(ledger, 2500) > charge(ledger, 500)
     report = ledger.report({'period': 'day'}, NOW)
     assert report['efficiency_curves']['inverter'] is True and report['efficiency_curves_reason'] is None
-    assert [record.getMessage() for record in caplog.records] == ['EOS efficiency model for accounting: battery_inverter']
+    assert [record.getMessage() for record in own_records(caplog)] == ['EOS efficiency model for accounting: battery_inverter']
     # Unchanged on the next refresh: no repeated log entry.
     refresh(ledger, FakeEOS())
-    assert len(caplog.records) == 1
+    assert len(own_records(caplog)) == 1
 
 
 def test_discharging_withdraws_more_stored_energy_at_low_power(ledger):
@@ -190,7 +190,7 @@ def test_incomplete_curves_are_logged_once_and_shown_with_their_reason(ledger, c
     report = ledger.report({'period': 'day'}, NOW)
     assert report['efficiency_curves']['inverter'] is False and report['efficiency_curves_reason'] == 'inverter_unassigned'
     refresh(ledger, FakeEOS(inverters={}))
-    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    warnings = [record for record in own_records(caplog) if record.levelno == logging.WARNING]
     assert len(warnings) == 1 and 'reason=inverter_unassigned' in warnings[0].getMessage()
 
 

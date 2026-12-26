@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 
 from custom_components.eos_energiezentrale import async_setup_entry, async_unload_entry
 from custom_components.eos_energiezentrale.bridge.adapter import HomeAssistantAdapter
@@ -55,6 +55,8 @@ class HomeAssistantRequirements(HomeAssistantCase):
             assert problem.is_on is (data['power_supply']['state'] == 'unknown')
         coordinator.async_set_updated_data(view_state({'power_supply':{'state':'backup','sample':now.isoformat()}}, now))
         assert sensor.extra_state_attributes['operating_state'] == 'backup'
+        # A new measurement of the same state writes no new state.
+        assert now.isoformat() not in str(sensor.extra_state_attributes)
         assert not problem.is_on  # Normal backup information is not a problem.
         coordinator.closing = True
         assert not sensor.available
@@ -1001,22 +1003,14 @@ class HomeAssistantRequirements(HomeAssistantCase):
         for private in ('Private home','private-id','private-host','private-serial','private-error','32000','4321','"soc"'):
             self.assertNotIn(private,payload)
 
-    async def test_device_diagnostics_show_the_writes_per_day_and_setting_but_no_entity_ids(self):
+    async def test_device_diagnostics_show_where_the_battery_voltage_comes_from(self):
         coordinator,app=self.controller()
         coordinator.async_set_updated_data({'battery_group':{'devices':[
-            {'plugin':{'identifier':'solarassistant'},'available':True,'read_error':None,'read_diagnostics':{
-                'writes':{'2026-12-19':{'max_charge_current':12,'grid_charge':1},
-                          '2026-12-20':{'max_discharge_current':3,'number.private_inverter_x':5,'max_charge_current':True},
-                          'private day':{'max_charge_current':9}},
-                'voltage_source':'held'}}]}})
+            {'plugin':{'identifier':'solarassistant'},'available':True,'read_error':None,
+             'read_diagnostics':{'voltage_source':'held','entity':'number.private_inverter_x'}}]}})
         diagnostic=await async_get_config_entry_diagnostics(self.hass,self.entry)
-        self.assertEqual(diagnostic['devices'][0]['writes'],{
-            '2026-12-19':{'max_charge_current':12,'grid_charge':1},'2026-12-20':{'max_discharge_current':3}})
         self.assertEqual(diagnostic['devices'][0]['configuration'],{'voltage_source':'held'})
         self.assertNotIn('private',json.dumps(diagnostic))
-        for odd in ('private','',None,[1],{'2026-12-20':'private'}):
-            coordinator.async_set_updated_data({'battery_group':{'devices':[{'read_diagnostics':{'writes':odd}}]}})
-            self.assertNotIn('writes',(await async_get_config_entry_diagnostics(self.hass,self.entry))['devices'][0])
 
     async def test_native_controls_preserve_independent_pv_target_and_restart_safety(self):
         app = Controller(Mock(), Configuration(dict(DEFAULTS), Mock(), self.directory))
@@ -1024,6 +1018,9 @@ class HomeAssistantRequirements(HomeAssistantCase):
         coordinator.async_set_updated_data(app.snapshot(datetime.now(timezone.utc)))
         await EnergyNumber(coordinator, "target_soc").async_set_native_value(70)
         await EnergyNumber(coordinator, "pv_target_soc").async_set_native_value(85)
+        with self.assertRaises(ServiceValidationError) as refused:
+            await EnergyNumber(coordinator, "target_soc").async_set_native_value(70.5)
+        self.assertEqual(refused.exception.translation_placeholders['fields'], 'target_soc')
         await EnergySwitch(coordinator, "pv").async_turn_on()
         await EnergySwitch(coordinator, "fast").async_turn_on()
         self.assertEqual(EnergyNumber(coordinator, "target_soc").native_value, 70)
@@ -1058,13 +1055,13 @@ class HomeAssistantRequirements(HomeAssistantCase):
         coordinator = EnergyCoordinator(self.hass, self.entry, app)
         coordinator.async_set_updated_data(app.snapshot(datetime.now(timezone.utc)))
         schedule = ScheduleSelect(coordinator, "schedule")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ServiceValidationError):
             await schedule.async_select_option("once")
         self.assertEqual(schedule.current_option, "off")
         departure = EnergyText(coordinator, "departure")
         await departure.async_set_value("2026-11-10T09:45:00+01:00")
         await schedule.async_select_option("once")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ServiceValidationError):
             await departure.async_set_value("not-a-date")
         self.assertEqual(departure.native_value, "2026-11-10T09:45:00+01:00")
         self.assertEqual(schedule.current_option, "once")
@@ -1080,7 +1077,7 @@ class HomeAssistantRequirements(HomeAssistantCase):
         self.assertFalse(schedule.available)
         self.assertFalse(departure.available)
         for change in (schedule.async_select_option('off'),departure.async_set_value('2027-01-01T07:30:00Z')):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ServiceValidationError):
                 await change
         self.assertEqual(app.config.daily['charge_plans'][0]['target_soc'],75)
         restored=Configuration(dict(DEFAULTS),Mock(),self.directory)
@@ -1518,6 +1515,43 @@ class HomeAssistantRequirements(HomeAssistantCase):
         await coordinator.eos_sync.goal_tasks["ev1"]
         self.assertTrue(app.sync_goal(datetime.now(timezone.utc), 0, departure))
         self.assertNotIn("goal", app.errors)
+
+    async def test_slow_measurements_to_eos_do_not_hold_the_control(self):
+        from threading import Event
+        started, finish = Event(), Event()
+        config = Configuration(dict(DEFAULTS), Mock(), self.directory)
+        config.eos = Mock()
+        config.eos.measurement_keys.return_value = frozenset({'ev1-soc-factor'})
+
+        def put(*_):
+            started.set()
+            if not finish.wait(10):
+                raise TimeoutError('test did not release EOS')
+        config.eos.put_measurement.side_effect = put
+        app = Controller(Mock(), config)
+        app.soc = 40
+        coordinator = EnergyCoordinator(self.hass, self.entry, app)
+
+        def cycle(now, clock):
+            app.unsent_measurements = (now, clock, SimpleNamespace(soc=None, charge=None, discharge=None), SimpleNamespace(watts=None))
+        with patch.object(app, 'control_tick', side_effect=cycle), patch.object(coordinator.eos_sync, 'schedule_polling'):
+            try:
+                await asyncio.wait_for(coordinator._async_update_data(), timeout=5)
+                task = coordinator.eos_sync.measurement_task
+                self.assertTrue(await asyncio.to_thread(started.wait, 5))
+                # The next cycle runs while EOS still holds the first value.
+                await asyncio.wait_for(coordinator._async_update_data(), timeout=5)
+                self.assertIs(coordinator.eos_sync.measurement_task, task)
+            finally:
+                finish.set()
+            await asyncio.wait_for(task, timeout=5)
+            self.assertNotIn('eos_measurements', app.errors)
+            # A failure reaches the notices like before.
+            config.eos.put_measurement.side_effect = OSError('offline')
+            app.soc = 60
+            await coordinator._async_update_data()
+            await asyncio.wait_for(coordinator.eos_sync.measurement_task, timeout=5)
+            self.assertEqual(app.errors['eos_measurements'], 'OSError')
 
     async def test_slow_vehicle_limits_do_not_confirm_an_unplugged_charger(self):
         from threading import Event

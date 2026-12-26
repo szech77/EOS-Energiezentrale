@@ -300,6 +300,24 @@ def test_freshness_follows_receipt_time_not_the_charger_clock():
     asyncio.run(scenario())
 
 
+def test_a_charger_clock_set_back_does_not_freeze_the_power(monkeypatch):
+    async def scenario():
+        async with station() as (box,cp,_,_):
+            now=datetime.now(timezone.utc)
+            await cp.meter(11000, stamp=now+timedelta(hours=1))
+            await cp.meter(0, stamp=now)
+            assert (await asyncio.to_thread(read,box)).watts==11000
+            # Nothing newer arrives: from now on the corrected clock counts.
+            monkeypatch.setattr(_ocpp_server,'REBASE_S',0)
+            await cp.meter(0, stamp=now+timedelta(seconds=10))
+            monkeypatch.undo()
+            assert (await asyncio.to_thread(read,box)).watts==0
+            await cp.meter(2500, stamp=now+timedelta(seconds=20))
+            await cp.meter(9999, stamp=now+timedelta(seconds=15))
+            assert (await asyncio.to_thread(read,box)).watts==2500
+    asyncio.run(scenario())
+
+
 def test_stale_power_during_a_session_is_invalid_but_an_idle_connector_draws_nothing():
     async def scenario():
         async with station() as (box,cp,_,_):
@@ -472,6 +490,23 @@ def test_occupied_port_and_unreadable_tls_files_are_reported_without_secrets(cap
         box.close()
     assert 'listener_start' in caplog.text
     assert PASSWORD not in caplog.text and 'missing-test-key' not in caplog.text
+
+
+def test_a_listener_that_could_not_start_opens_once_the_port_is_free(monkeypatch):
+    with socket.socket() as occupied:
+        occupied.bind(('127.0.0.1',0));occupied.listen()
+        box=WALLBOX_DRIVERS['ocpp'](None,{'port':occupied.getsockname()[1],'password':PASSWORD})
+        with pytest.raises(OCPPError,match='could not start'):
+            read(box)
+    try:
+        # Not in every cycle, only after a while.
+        with pytest.raises(OCPPError,match='could not start'):
+            read(box)
+        monkeypatch.setattr(_ocpp_server,'START_RETRY_S',0)
+        assert read(box).status=='unavailable'
+        assert box.read_diagnostics['server_running']
+    finally:
+        box.close()
 
 
 def test_invalid_protocol_is_logged_and_disconnection_invalidates_retained_measurements(caplog):
@@ -667,3 +702,45 @@ def test_a_positive_command_needs_a_healthy_charge_point(listener):
     with pytest.raises(OCPPError) as error:
         listener.request(call.RemoteStartTransaction(id_tag='eos', connector_id=1))
     assert error.value.reason == 'ocpp_unsafe_state'
+
+
+def test_the_write_monitor_hears_confirmed_commands_without_the_rfid_tag():
+    configuration={'SupportedFeatureProfiles':'Core,SmartCharging','MeterValuesSampledData':'Energy.Active.Import.Register',
+        'MeterValueSampleInterval':'60'}
+    async def scenario():
+        reported=[]
+        async with station(configuration=configuration, boot=False) as (box,cp,_,_):
+            box.write_listener=lambda *values: reported.append(values)
+            await cp.call(call.BootNotification(charge_point_vendor='Simulator',charge_point_model='Test'))
+            await until(lambda: box.server.setup_state != 'pending')
+            assert ('meter_config','MeterValuesSampledData') in reported
+            await cp.status('Preparing')
+            await cp.meter(0)
+            reported.clear()
+            await asyncio.to_thread(box.charge,10,await asyncio.to_thread(read,box))
+            assert reported == [('charging_profile','10 A'),('remote_start',True)]
+            await asyncio.gather(*cp.tasks)
+            # A rejected limit changes nothing and is not counted.
+            reported.clear()
+            cp.profile_status='Rejected'
+            await cp.meter(6900)
+            state=await asyncio.to_thread(read,box)
+            with pytest.raises(OCPPError):
+                await asyncio.to_thread(box.charge,8,state)
+            assert reported == []
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('answer,counted', [
+    (None, False), ('Rejected', False), (RuntimeError('broken socket'), True), ('hang', True),
+], ids=['not_connected', 'rejected', 'transport_error', 'timeout'])
+def test_the_write_monitor_counts_a_command_whose_answer_is_lost(listener, monkeypatch, answer, counted):
+    monkeypatch.setattr(_ocpp_server, 'COMMAND_TIMEOUT_S', .1)
+    reported = []
+    listener.on_write = lambda *values: reported.append(values)
+    listener.session = None if answer is None else Answering(answer)
+    message = call.SetChargingProfile(connector_id=1, cs_charging_profiles={
+        'chargingSchedule': {'chargingRateUnit': 'W', 'chargingSchedulePeriod': [{'startPeriod': 0, 'limit': 0.}]}})
+    with pytest.raises(OCPPError):
+        listener.request(message)
+    assert reported == ([('charging_profile', '0 W')] if counted else [])

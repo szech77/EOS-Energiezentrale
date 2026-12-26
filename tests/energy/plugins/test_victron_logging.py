@@ -11,7 +11,7 @@ from custom_components.eos_energiezentrale.energy.plugins._transport.modbus_tcp 
 from custom_components.eos_energiezentrale.energy.sdk.device_io import DeviceConfirmationError, DeviceNotReady
 from custom_components.eos_energiezentrale.energy.control.devices import DeviceSite
 from custom_components.eos_energiezentrale.energy.control.drivers import BATTERY_DRIVERS
-from helpers.common import NOW
+from helpers.common import NOW, own_records
 from helpers.victron_modbus import gx, command
 import helpers.victron as shared
 
@@ -30,13 +30,13 @@ def test_modbus_device_failure_logs_context_once_then_recovers(address,stage,cou
         assert issue['plugin']=='victron_modbus' and issue['scope']=='device/1'
         assert issue['code']=='plugin_read_failed'
         assert {key:issue['details'][key] for key in ('stage','unit','address','count')}==dict(stage=stage,unit=100,address=address,count=count)
-        assert len(caplog.records)==1
+        assert len(own_records(caplog))==1
         site.read({},NOW)
-        assert len(caplog.records)==1
+        assert len(own_records(caplog))==1
         server.registers[address]=original
         assert site.read({},NOW).soc==60
         assert not site.site_summary['devices'][0]['telemetry_status']
-        assert 'resolved' in caplog.records[-1].message
+        assert 'resolved' in own_records(caplog)[-1].message
         assert not server.writes
     assert 'Private installation' not in caplog.text and 'private-id' not in caplog.text
 
@@ -49,7 +49,7 @@ def test_modbus_transport_rejection_and_snapshot_timeout_have_distinct_causes(ca
         with patch.object(driver.client,'read',side_effect=TimeoutError('private-host test-secret')):
             with pytest.raises(TimeoutError): driver.read({},NOW)
         assert driver.telemetry_status[0]['details']['exception']=='TimeoutError'
-        assert 'changed' in caplog.records[-1].message
+        assert 'changed' in own_records(caplog)[-1].message
         server.reject=False
         with patch('custom_components.eos_energiezentrale.energy.plugins.victron_modbus.monotonic',side_effect=[0,11]):
             with pytest.raises(ModbusError): driver.read({},NOW)
@@ -70,7 +70,7 @@ def test_modbus_operation_guards_are_logged_without_new_writes(operation,address
             return driver.apply(command(),{}) if operation=='apply' else getattr(driver,operation)({})
         for _ in range(2):
             with pytest.raises(ModbusError): run()
-        assert len(caplog.records)==1
+        assert len(own_records(caplog))==1
         issue=driver.telemetry_status[0]
         assert issue['code']=='plugin_operation_failed' and issue['scope'].endswith('/'+operation)
         assert issue['severity']=='error' and issue['details']['stage']==stage
@@ -83,7 +83,7 @@ def test_modbus_operation_guards_are_logged_without_new_writes(operation,address
         server.registers[address]=original
         run()
         assert not driver.telemetry_status
-        assert 'resolved' in caplog.records[-1].message
+        assert 'resolved' in own_records(caplog)[-1].message
 
 
 @pytest.mark.parametrize('operation,address', [('apply',2705),('release',2716)])
@@ -127,10 +127,10 @@ def test_entity_plugins_log_precise_missing_source_cause_and_valid_zero_recovers
     assert issue['plugin']==case.plugin_id and issue['measurements']==['solar']
     assert issue['source_problems']==[{'measurement':'solar','reason':reason,'max_age_s':45}]
     driver.read(case.ha.rows,case.ha.now)
-    assert len(caplog.records)==1
+    assert len(own_records(caplog))==1
     case.ha.rows['sensor.solar']={**original,'state':'0'}
     assert driver.read(case.ha.rows,case.ha.now).measurements['solar'].value==0
-    assert not driver.telemetry_status and 'resolved' in caplog.records[-1].message
+    assert not driver.telemetry_status and 'resolved' in own_records(caplog)[-1].message
     assert 'sensor.solar' not in caplog.text and 'private-invalid' not in caplog.text
 
 
@@ -154,7 +154,7 @@ def test_entity_wrong_ess_mode_and_unconfirmed_controls_are_logged(entity_driver
     case.ha.rows['select.ess']['state']='external_control'
     for _ in range(2):
         with pytest.raises(ValueError): driver.apply(case.command(),{})
-    assert len(caplog.records)==1 and not case.ha.writes
+    assert len(own_records(caplog))==1 and not case.ha.writes
     assert driver.telemetry_status[0]['details']['stage']=='ess_mode'
     assert driver.telemetry_status[0]['details']['parameter']=='ess_mode'
     case.ha.rows['select.ess']['state']='optimized_no_battery_life'
@@ -167,7 +167,7 @@ def test_entity_wrong_ess_mode_and_unconfirmed_controls_are_logged(entity_driver
     assert case.ha.writes==[('number.charge',40)]
     case.ha.ignore.clear()
     driver.apply(case.command('grid_charge',2000,0),{})
-    assert not driver.telemetry_status and 'resolved' in caplog.records[-1].message
+    assert not driver.telemetry_status and 'resolved' in own_records(caplog)[-1].message
     assert 'number.charge' not in caplog.text
 
 
@@ -196,5 +196,5 @@ def test_invalid_victron_configuration_logs_parameter_without_value(plugin,param
         configuration_failure(owner,'device_parameters',caught.value,plugin)
         connect.assert_not_called()
     assert 'configuration_invalid' in caplog.text
-    assert json.loads(caplog.records[-1].message.split(': ',1)[1])['details']['parameter']==parameter
+    assert json.loads(own_records(caplog)[-1].message.split(': ',1)[1])['details']['parameter']==parameter
     assert 'private-host' not in caplog.text and 'sensor.soc' not in caplog.text

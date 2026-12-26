@@ -139,6 +139,15 @@ Writes auf die alten Sollwertregister. Bei einem Kommunikationsausfall gibt es
 Sie können am GX bestehen bleiben; Geräte-/BMS-Schutz und eine passende lokale
 Ausfallstrategie sind weiter erforderlich.
 
+### Netzsollwert bei gesperrter Entladung
+
+Darf der Speicher nicht entladen (EOS-Vorgabe, Mindestladestand oder Entladeleistung 0) und
+bezieht das Haus Strom, schreibt das Plugin den Netzsollwert **0 W**. Die Entladegrenze 0 in
+Register 2704 wird vorher geschrieben und bestätigt; sie verhindert das Entladen. Der aktuelle
+Bedarf des Hauses eignet sich hier nicht als Sollwert: Der Wechselrichter müsste einen Netzbezug
+halten, der ohnehin anliegt, und bliebe dafür in Betrieb, statt einzuschlafen. Bei PV-Überschuss
+und beim Netzladen gilt weiter der berechnete Sollwert.
+
 ## Messungen, Register und Grenzen
 
 | Funktion | Register (Unit-ID 100, direkte Adressen) | Format |
@@ -153,6 +162,12 @@ Ausfallstrategie sind weiter erforderlich.
 | Entladegrenze / DVCC-Ladestrom | 2704 / 2705 | W = signed Register × 10 / ganze A |
 | Flüchtiger Netzsollwert | 2716–2717 | signed 32-Bit W, höchstes Wort zuerst |
 | Älterer Netzsollwert, vor 3.50 mit Legacy-Freigabe | 2700 | signed 16-Bit W, persistent |
+
+Die Register 2704 und 2705 schreibt das Plugin nur, wenn sich der Wert ändert. Der Ladestrom
+folgt der Leistung aus dem Plan und kleineren Werten sofort; steigt er nur, weil die
+Batteriespannung sinkt, erst ab 2 A oder 5 %. Eine Spannung an einer Rundungsgrenze löst so
+nicht in jedem Zyklus einen Schreibzugriff aus. Ob das GX diese Werte dauerhaft speichert, ist
+nicht belegt.
 
 Die verwendeten Leistungs-Messregister sind 16 Bit: Akkuleistung und Netzleistung
 je Phase müssen strikt zwischen −32768 und 32766 W liegen; PV/Verbrauch je Phase
@@ -296,6 +311,13 @@ finite and nonnegative because legacy register 2704 has a 0.1 scale factor.
 Restore values work after restart. Forced export needs separate opt-in. Writes
 require readback confirmation. Snapshot duration is bounded to 10 seconds; failed
 reads, invalid values or wrong operating modes prevent new commands.
+
+While discharging is blocked (EOS command, minimum SoC or zero discharge power) and the
+house imports, the plugin writes a grid setpoint of 0 W. The discharge limit of 0 in
+register 2704 is written and confirmed first and prevents discharging. With the current
+demand of the house as setpoint, the inverter would have to hold a grid import that is
+there anyway, and would keep running instead of going to sleep. PV surplus and grid
+charging still use the calculated setpoint.
 
 Telemetry uses 16-bit registers: battery/grid power per phase must be strictly
 inside −32768…32766 W, PV/consumption below 65534 W per phase. Endpoints, including

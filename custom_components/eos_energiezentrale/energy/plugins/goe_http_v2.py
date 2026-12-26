@@ -8,12 +8,13 @@ import json
 import logging
 import re
 from time import monotonic, sleep
+from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, ProxyHandler, build_opener
 
 from ..sdk import (
     DeviceReadError, HardwareAPIError, NoRedirect, PluginField, PluginInfo, RequestDeadline,
-    WallboxDriver, WallboxFeatures, WallboxReading, base_url, bounded, parameters,
+    WallboxDriver, WallboxFeatures, WallboxReading, base_url, bounded, parameters, report_write,
 )
 
 REQUEST_TIMEOUT_S=3  # Socket inactivity timeout of one HTTP exchange.
@@ -134,16 +135,20 @@ class GoEHTTPv2(WallboxDriver):
         self.opener=None  # Certificate loading belongs to the first executor request.
         self.deadline=RequestDeadline('eos-goe-request')
         self.zero_after=self.zero_sample=self.phase_requested=None
+        # Last read: the charger is forced off (frc=1), which is what a stop sets.
+        self.forced_off=False
         # Last charger decision for diagnostics; each change is logged at INFO.
         self.charger_status=None
         self._source_problems={}
 
     def _request(self,path,timeout=None):
         timeout=REQUEST_TIMEOUT_S if timeout is None else timeout
+        started=[]
         def exchange():
             if self.opener is None:
                 self.opener=build_opener(ProxyHandler({}),NoRedirect())
             request=Request(self.url+path,headers={'Accept':'application/json','Cache-Control':'no-cache'})
+            started.append(True)
             with self.opener.open(request,timeout=timeout) as response: return response.read(65537)
         try:
             raw=self.deadline.run(exchange,timeout+REQUEST_GRACE_S)
@@ -151,8 +156,11 @@ class GoEHTTPv2(WallboxDriver):
             result=json.loads(raw)
             if not isinstance(result,dict): raise ValueError('Expected JSON object')
             return result
-        except (OSError,HTTPException,ValueError,TypeError):
-            raise GoEAPIError('go-e local HTTP API v2 request failed') from None
+        except (OSError,HTTPException,ValueError,TypeError) as error:
+            failure=GoEAPIError('go-e local HTTP API v2 request failed')
+            # Sent, and not refused before it could arrive: the charger may have acted on it.
+            failure.may_have_arrived=bool(started) and not isinstance(error,URLError)
+            raise failure from None
 
     def _status(self,keys=STATUS_KEYS,timeout=None):
         return self._request('/api/status?'+urlencode({'filter':','.join(keys)}),timeout)
@@ -176,6 +184,14 @@ class GoEHTTPv2(WallboxDriver):
                 if attempt==2: return data
             sleep(STATUS_RETRY_S)
 
+    def _report_settings(self,values):
+        """Tell the write monitor which settings reached the charger (go-e keys to fixed names)."""
+        for key,value in values.items():
+            if key=='amp': self.written('current',value)
+            elif key=='frc': self.written('enable',value==2)  # 1: forced off, 2: forced on.
+            elif key=='psm': self.written('phases',1 if value==1 else 3)
+            else: self.written('simulate_unplugging',True)
+
     def _set(self,**values):
         if not values or values.keys()-{'amp','frc','psm','sua'}: raise ValueError('Invalid go-e setting')
         for key,value in values.items():
@@ -184,7 +200,12 @@ class GoEHTTPv2(WallboxDriver):
             elif integer(value,6 if key=='amp' else 1,32 if key=='amp' else 2) is None:
                 raise ValueError('Invalid go-e setting value')
         if self._shadow(values): return {}
-        result=self._request('/api/set?'+urlencode({key:json.dumps(value) for key,value in values.items()}))
+        try:
+            result=self._request('/api/set?'+urlencode({key:json.dumps(value) for key,value in values.items()}))
+        except GoEAPIError as error:
+            if getattr(error,'may_have_arrived',False): report_write(self._report_settings,values)
+            raise
+        report_write(self._report_settings,{key:value for key,value in values.items() if result.get(key) is True})
         if any(result.get(key) is not True for key in values):
             raise GoEAPIError('go-e rejected requested setting')
         release=values.get('frc')==2
@@ -223,6 +244,7 @@ class GoEHTTPv2(WallboxDriver):
         if (integer(data.get('frc'),0,2) is None or type(data.get('alw')) is not bool
                 or type(data.get('adi')) is not bool or integer(data.get('amp'),0,32) is None):
             raise GoEReadError('Incomplete go-e control response')
+        self.forced_off=data['frc']==1
         nrg=data.get('nrg')
         if not isinstance(nrg,list) or not 12<=len(nrg)<=64:
             raise GoEReadError('Incomplete go-e API v2 power measurement')
@@ -297,6 +319,10 @@ class GoEHTTPv2(WallboxDriver):
             from ..sdk import partial_read_failure
             partial_read_failure(self, error, 'telemetry')
             return WallboxReading(None,'unavailable',False,None,None,None,None,None)
+
+    def stop_holds(self):
+        # alw is also false while the charger holds charging for a reason of its own.
+        return self.forced_off
 
     def _pause(self,state):
         self.zero_after=self.zero_sample=self.phase_requested=None

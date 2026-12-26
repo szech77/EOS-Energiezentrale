@@ -337,7 +337,8 @@ class EOS:
         if not isinstance(key, str) or number(value) is None or when.utcoffset() is None:
             raise ValueError('Invalid EOS measurement')
         query = urlencode({'datetime': when.isoformat(), 'key': key, 'value': repr(float(value))})
-        request(self.url + '/v1/measurement/value?' + query, method='PUT', timeout=timeout)
+        # EOS answers with the whole stored series of the key, which grows with every value: only the status counts.
+        request(self.url + '/v1/measurement/value?' + query, method='PUT', timeout=timeout, discard=True)
 
     def set_battery_limits(self, resource, minimum, maximum, capacity_wh=None, charge_w=None, discharge_w=None):
         self.writable()

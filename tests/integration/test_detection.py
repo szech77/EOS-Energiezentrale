@@ -1,5 +1,9 @@
 """Devices Home Assistant already knows, found for the setup: storages, cars, wallboxes, appliances."""
 from dataclasses import replace
+from unittest.mock import AsyncMock, patch
+
+from homeassistant import loader
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from custom_components.eos_energiezentrale.energy.control.devices import REGISTRIES
 from custom_components.eos_energiezentrale.energy.control.drivers import WALLBOX_DRIVERS
@@ -7,7 +11,11 @@ import pytest
 
 from custom_components.eos_energiezentrale.flow.detect import (
     APPLIANCE, HIGH, INTEGRATIONS, LOW, PACK, STORAGE, VEHICLE, WALLBOX, DeviceRecord, EntityRecord, detect, pair,
+    records,
 )
+from custom_components.eos_energiezentrale.flow.subentry_flows import found_label
+from helpers.found_devices import HOUSE, add_house
+from helpers.homeassistant import HomeAssistantCase
 
 PLUGINS = {'battery': REGISTRIES['battery'], 'wallbox': WALLBOX_DRIVERS}
 
@@ -103,6 +111,35 @@ def test_every_integration_names_a_kind_and_core_ones_exist_in_home_assistant():
             assert (folder / domain).is_dir(), domain
         if integration.plugin and integration.kind in (STORAGE, WALLBOX):
             assert integration.plugin in PLUGINS['battery' if integration.kind == STORAGE else 'wallbox'], domain
+
+
+def test_a_solaredge_battery_is_found_with_its_measurements_and_never_switched_to_control():
+    """``solaredge_modbus`` of Home Assistant: the battery is a device of its own, the settings are on the inverter."""
+    devices = [DeviceRecord('inverter', 'SolarEdge SE10K', 'SolarEdge', 'SE10K', 'se'),
+               DeviceRecord('battery', 'Battery 1', 'SolarEdge', '', 'se')]
+    entities = [
+        EntityRecord('sensor.solaredge_se10k_power', 'inverter', 'solaredge_modbus', 'power', 'W', 'Power'),
+        EntityRecord('select.solaredge_se10k_storage_control_mode', 'inverter', 'solaredge_modbus', None, None,
+                     'Storage control mode'),
+        EntityRecord('sensor.battery_1_state_of_energy', 'battery', 'solaredge_modbus', 'battery', '%', 'State of energy',
+                     key='state_of_energy'),
+        EntityRecord('sensor.battery_1_dc_power', 'battery', 'solaredge_modbus', 'power', 'W', 'DC power', key='dc_power')]
+    (row,) = detect(devices, entities, registries=PLUGINS)[STORAGE]
+    assert row.plugin == 'solaredge_ha' and row.confidence == HIGH
+    assert row.values == {'soc': 'sensor.battery_1_state_of_energy', 'battery_power': 'sensor.battery_1_dc_power'}
+
+
+def test_the_dc_power_of_a_solaredge_inverter_is_never_taken_for_the_battery():
+    """Without a battery device ``solaredge_modbus`` may show the state of charge on the inverter, whose
+    "DC power" is that of the PV."""
+    entities = [
+        EntityRecord('sensor.solaredge_se10k_dc_power', 'inverter', 'solaredge_modbus', 'power', 'W', 'DC power',
+                     key='dc_power', category='diagnostic'),
+        EntityRecord('sensor.solaredge_se10k_storage_state_of_charge', 'inverter', 'solaredge_modbus', 'battery', '%',
+                     'Storage state of charge', key='storage_state_of_charge')]
+    (row,) = detect([DeviceRecord('inverter', 'SolarEdge SE10K', 'SolarEdge', 'SE10K', 'se')], entities,
+                    registries=PLUGINS)[STORAGE]
+    assert row.values == {'soc': 'sensor.solaredge_se10k_storage_state_of_charge'} and row.confidence == LOW
 
 
 # Registries rebuilt after a real installation (names, addresses and serial numbers replaced) ------------------
@@ -498,6 +535,18 @@ def test_a_tesla_that_is_a_house_battery_or_a_charger_is_no_car():
     assert [row.name for row in found[STORAGE]] == ['Tesla Powerwall 2 (Speicher)']
 
 
+def test_an_sma_storage_is_offered_with_its_plugin_but_not_as_a_sure_match():
+    # Home Assistant reads the web interface of the inverter; the plugin needs Modbus TCP, which may be off.
+    devices = [DeviceRecord('sma', 'Sunny Tripower', 'SMA', 'STP10.0-3SE-40')]
+    entities = [EntityRecord('sensor.sma_battery_soc_total', 'sma', 'sma', 'battery', '%', 'Battery SOC Total'),
+                EntityRecord('sensor.sma_battery_power_charge_total', 'sma', 'sma', 'power', 'W', 'Battery Power Charge Total')]
+    (storage,) = detect(devices, entities, registries=PLUGINS)[STORAGE]
+    assert (storage.plugin, storage.values) == ('sma_modbus', {}) and storage.confidence != HIGH
+    # A PV inverter without battery is no storage.
+    pv = [EntityRecord('sensor.sma_grid_power', 'sma', 'sma', 'power', 'W', 'Grid Power')]
+    assert detect(devices, pv, registries=PLUGINS)[STORAGE] == []
+
+
 def test_a_phone_and_a_wallbox_next_to_a_teslamate_car_stay_what_they_are():
     devices, entities = teslamate_package()
     other_devices, other_entities = house()
@@ -615,3 +664,47 @@ def test_entities_are_recognized_by_their_translation_key_whatever_their_names_a
     (dishwasher,) = detect(devices, renamed)[APPLIANCE]
     found = {keys[dishwasher.values[field]] for field in ('entity', 'release_entity', 'state_entity', 'power_switch')}
     assert found == {'active_program', 'remote_start', 'operation_state', 'power'}
+
+
+# Numbers in the registries -----------------------------------------------------------------------------------
+def numbers_allowed():
+    """Home Assistant demands text from new devices; the registry of a running one can still hold numbers."""
+    return patch.object(dr, '_validate_str', lambda name, value: value)
+
+
+class NumbersInTheRegistries(HomeAssistantCase):
+    """Some integrations keep numbers where Home Assistant expects text (a model ``16``, a unique id ``12345``):
+    a device that has nothing to do with energy must not stop the detection."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # Home Assistant reports a number as unique id to the integration, which needs the loader.
+        loader.async_setup(self.hass)
+        with numbers_allowed(), patch.object(self.hass.config_entries, 'async_setup', new=AsyncMock(return_value=True)):
+            self.ids = await add_house(self.hass, {**HOUSE, 'meter': (0, 16, 'Meter', [
+                ('sensor', 'demo', 'meter_value', None, None, 'Meter')])})
+        er.async_get(self.hass).async_get_or_create('sensor', 'demo', 12345, suggested_object_id='meter_serial',
+                                                    device_id=self.ids['meter'])
+        # Last, as Home Assistant itself stumbles over a number as device name when it names new entities.
+        self.name_a_device(self.ids['meter'], 7)
+
+    def name_a_device(self, device_id, name):
+        with numbers_allowed():
+            dr.async_get(self.hass).async_update_device(device_id, name=name)
+
+    async def test_the_detection_runs_and_still_finds_the_house(self):
+        found = detect(*records(self.hass), registries=PLUGINS)
+        assert [row.name for row in found[STORAGE]] == ['Huawei LUNA2000 (Speicher)']
+        assert [row.name for row in found[VEHICLE]] == ['Volkswagen ID.3 (E-Auto)']
+
+    async def test_numbers_are_read_as_text_and_a_zero_stays(self):
+        devices, entities = records(self.hass)
+        meter = next(row for row in devices if row.id == self.ids['meter'])
+        assert (meter.name, meter.manufacturer, meter.model) == ('7', '0', '16')
+        serial = next(row for row in entities if row.entity_id == 'sensor.meter_serial')
+        assert serial.unique_id == '12345'
+
+    async def test_a_found_device_with_a_number_as_its_name_gets_a_label(self):
+        self.name_a_device(self.ids['luna'], 7)
+        (storage,) = detect(*records(self.hass), registries=PLUGINS)[STORAGE]
+        assert found_label(self.hass, storage, {}) == '7 (Huawei LUNA2000)'

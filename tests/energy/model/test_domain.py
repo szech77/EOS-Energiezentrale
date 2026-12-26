@@ -43,7 +43,7 @@ class DomainTests(unittest.TestCase):
             self.assertEqual(battery_command(order, 40, LIMITS, True, 0, 0, 0).discharge_w, 4760)
             self.assertEqual(battery_command(order, 20, LIMITS, True, 0, 0, 0).discharge_w, 0)
         self.assertEqual(battery_command(Instruction(NOW, "FORCED_DISCHARGE", 1), 90, LIMITS, True, 0, 0, 0),
-                         BatteryCommand("limits"))
+                         BatteryCommand("limits", 0, 4760))
         self.assertEqual(battery_command(Instruction(NOW, "PEAK_SHAVING", 1), 90, LIMITS, False, 17750, 300, 100).discharge_w, 700)
 
     def test_current_rounding_and_hard_limit(self):

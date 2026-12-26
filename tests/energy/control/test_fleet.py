@@ -7,9 +7,11 @@ from unittest.mock import Mock
 
 import pytest
 
+from custom_components.eos_energiezentrale.bridge.adapter import StateSnapshot
+from custom_components.eos_energiezentrale.energy.plugins.fronius import Fronius
 from custom_components.eos_energiezentrale.energy.sdk.contracts import Measurement
 from custom_components.eos_energiezentrale.energy.control.fleet import (
-    create_controller, reserved_grid, vehicle_options,
+    SharedWallbox, create_controller, reserved_grid, vehicle_options,
 )
 from custom_components.eos_energiezentrale.flow.validation import validate_options
 
@@ -425,6 +427,48 @@ def test_fleet_vehicle_area_release_pauses_every_wallbox_and_keeps_the_storage()
         case.doCleanups()
 
 
+@pytest.mark.parametrize("late", ["storage", "grid", "wallbox"])
+def test_a_report_between_cycle_start_and_state_read_does_not_stop_grid_charging(late):
+    """HA stamps such a report later than the start of the cycle; it is current, not from the future."""
+    storage = [Fronius.defaults[key] for key in ("charge_power", "discharge_power")]
+    wallbox = [row["wallbox_parameters"]["power"] for row in definitions()]
+    entities = {"storage": storage, "grid": [DEFAULTS["grid_entity"]], "wallbox": wallbox}[late]
+
+    class ReportingHA(LocalHA):
+        reported = NOW
+
+        def states(self):
+            for row in self.rows.values():
+                row["last_reported"] = NOW.isoformat()
+            for entity in entities:
+                self.rows[entity]["last_reported"] = self.reported.isoformat()
+            snapshot = StateSnapshot(super().states())
+            snapshot.captured_at = self.reported + timedelta(milliseconds=1)
+            return snapshot
+
+    with temporary_project_directory() as directory:
+        opts = {**_fleet(definitions()), "heat_entity": "", "phase_wait_s": 10}
+        ha = ReportingHA(opts)
+        ha.rows[opts["grid_entity"]]["state"] = "1000"
+        ha.rows[opts["pv_entity"]]["state"] = "0"
+        app = create_controller(ha, opts, directory)
+        app.config.eos = Mock()
+        app.config.eos.plan.return_value = {"generated_at": NOW.isoformat(), "instructions": [
+            instruction(NOW, "FORCED_CHARGE", .5)] + [
+            {**instruction(NOW), "resource_id": row["resource"]} for row in definitions()]}
+        app.config.eos.solution.return_value = {}
+        app.battery_driver.apply, app.battery_driver.release = Mock(), Mock()
+        app.set_armed(True)
+        app.tick(NOW, 0)
+        before = app.battery_driver.apply.call_args.args[0]
+        assert before.mode == "grid_charge" and before.charge_w > 0
+        start = NOW + timedelta(seconds=5)
+        ha.reported = start + timedelta(milliseconds=1)
+        app.tick(start, 5)
+        assert app.battery_driver.apply.call_args.args[0] == before
+        assert app.live["grid"] == 1000 and app.live["battery_charge"] == 0
+
+
 def _fleet(rows):
     return {**DEFAULTS, "vehicles": json.dumps(rows)}
 
@@ -451,3 +495,16 @@ def test_vehicles_cannot_share_an_eos_resource_or_a_wallbox_control():
         vehicle_options(_fleet([first, {**second, "resource": first["resource"]}]))
     with pytest.raises(ValueError, match="cannot be shared"):
         vehicle_options(_fleet([first, {**second, "wallbox_parameters": first["wallbox_parameters"]}]))
+
+
+def test_a_shared_wallbox_names_the_vehicle_on_it_and_the_field_of_the_later_one():
+    first, second = definitions()
+    power = {**second, "wallbox_parameters": {"power": "sensor.first_power", "status": "sensor.second_status"}}
+    switch = {**second, "wallbox_type": "switched_socket",
+              "wallbox_parameters": {"power": "sensor.second_power", "switch": "switch.first_enabled"}}
+    address = {"wallbox_type": "goe_http_v2", "wallbox_parameters": {"url": "http://charger.local"}}
+    for rows, parameter in (([first, power], "power"), ([first, switch], "switch"),
+                            ([{**first, **address}, {**second, **address}], "url")):
+        with pytest.raises(SharedWallbox, match="cannot be shared") as caught:
+            vehicle_options(_fleet(rows))
+        assert (caught.value.vehicle, caught.value.parameter) == ("Auto first", parameter)

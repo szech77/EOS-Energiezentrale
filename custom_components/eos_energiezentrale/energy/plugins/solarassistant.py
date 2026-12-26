@@ -31,24 +31,20 @@ The inverter keeps every written setting in flash memory, which wears out, so wr
   ``current_step_percent`` of the wanted value, the larger one), so a voltage drifting over a rounding
   border does not rewrite it every cycle. Always exact, and at once: 0 A, the maximum (also the release),
   and at least the current that a ``required_discharge_w`` needs.
-- The writes are counted per setting and day (``read_diagnostics['writes']``, without entity ids); one
-  setting written more than ``WRITES_WARNING`` times in a day is logged once.
 - The battery voltage of the conversion stays the last measured one while its sensor is silent (a sensor that
   reports only on change), stale or unavailable; the source is ``read_diagnostics['voltage_source']``.
 """
 from datetime import datetime, timedelta, timezone
-import logging
 from math import ceil, floor
 import re
 
 from ..sdk import (
     BatteryDriver, BatteryFeatures, BatteryReading, DeviceReadError, HardwareAPIError, Measurement, PluginField,
     PluginInfo, PluginParameterError, UnsupportedFeature, entity_reading, number, parameters, plugin_operation,
-    reading, report_plugin_read, report_time,
+    reading, report_plugin_read, report_time, WriteDurability,
 )
 from ..sdk.states import ENTITY
 
-_LOGGER = logging.getLogger(__name__)
 WINDOWS = tuple(range(1, 7))
 CURRENTS = ('max_charge_current', 'max_discharge_current', 'max_grid_charge_current')
 # Setting of SolarAssistant (the end of the unique id of its discovery entity) -> domain of its entity.
@@ -70,11 +66,6 @@ UNAVAILABLE = (None, '', 'unknown', 'unavailable')
 # and still too rare to wear out its memory); a changed wanted value is written at once, as always.
 MAX_REPEATS = 3
 RETRY_AFTER_S = 6 * 3600
-# More writes of one setting in a day than this are logged once: an hourly plan change writes a current
-# 24 times a day at most, so this is twice the pace of the plan and means flutter or a value that sticks.
-WRITES_WARNING = 48
-# Days of the write counter kept in the diagnostics.
-WRITES_DAYS = 7
 # The last measured battery voltage stands in for a sensor that is stale, unavailable or unknown for this long
 # (a sensor that reports only on change is silent while its value stays). A value that jumped between the
 # measured and the nominal voltage would move the currents by about 10 % and be written each time. A week is
@@ -108,6 +99,9 @@ def _times(text):
 class SolarAssistant(BatteryDriver):
     info = PluginInfo('solarassistant', 'SolarAssistant (Deye, Sunsynk, Sol-Ark) through Home Assistant', 'battery')
     writes_via_home_assistant = True
+    # Deye's figure for its EEPROM; other inverters can sit behind SolarAssistant, hence indirect.
+    write_durability = WriteDurability(cycles=1_000_000, maker='Deye', source_url='https://akkudoktor.net/t/43283',
+                                       indirect=True)
     soc_max_age = 360
     configuration = (
         PluginField('soc', 'Battery SoC (%)', domains=('sensor',)),
@@ -151,10 +145,7 @@ class SolarAssistant(BatteryDriver):
         #: The state of the PV export select observed right before an export block began (``export_allowed``
         #: False); None outside a block and after a restart, see ``_export_select``.
         self._export_memory = None
-        #: Writes per day and setting (names of the settings, no entity ids), the last WRITES_DAYS days.
-        self._written = {}
-        self._warned = {}
-        self.read_diagnostics = {'writes': self._written, 'voltage_source': 'nominal'}
+        self.read_diagnostics = {'voltage_source': 'nominal'}
         self._held_voltage = None
         #: Settings that did not match their wanted value after the last command, and those not confirmed in time.
         self.unconfirmed = ()
@@ -435,19 +426,6 @@ class SolarAssistant(BatteryDriver):
             wanted = int(wanted)
         self.ha.set(self.entities[key], wanted)
 
-    def _count(self, key, now):
-        """Count a write per setting and day; one warning in the log when a setting is written too often."""
-        day = self._local(now).date().isoformat()
-        today = self._written.setdefault(day, {})
-        today[key] = count = today.get(key, 0) + 1
-        for old in sorted(self._written)[:-WRITES_DAYS]:
-            del self._written[old]
-        if count > WRITES_WARNING and self._warned.get(key) != day:
-            self._warned[key] = day
-            _LOGGER.warning('SolarAssistant setting written %d times today: setting=%s limit=%d; the inverter keeps '
-                            'written settings in flash memory, which wears out: check what changes it', count, key,
-                            WRITES_WARNING)
-
     def _sync(self, plan, rows, now):
         """Write what differs from the reported state, once; returns (unconfirmed, failing) settings.
 
@@ -480,7 +458,6 @@ class SolarAssistant(BatteryDriver):
                 wanted = sent['value']
             self._write(key, wanted)
             if not shadow:
-                self._count(key, now)
                 self._sent[key] = {'value': wanted, 'at': now, 'repeats': repeats}
                 unconfirmed.append(key)
         if shadow:

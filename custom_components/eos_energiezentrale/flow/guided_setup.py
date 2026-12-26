@@ -941,7 +941,9 @@ class FirstSetupDevicesMixin:
         texts = self.found_texts = await self.hass.async_add_executor_job(option_texts, flow_language(self), 'detected')
         from .subentry_flows import found_label
         options = [selector.SelectOptionDict(value=row.key, label=found_label(self.hass, row, texts, True)) for row in rows]
-        options += [selector.SelectOptionDict(value=MANUAL_PREFIX + kind, label=texts[MANUAL_PREFIX + kind])
+        # With a car listed or added, one entered by hand is a further car: the entry of a wallbox car is a car, too.
+        more = {VEHICLE: '_more'} if found.get(VEHICLE) or self.of_kind(VEHICLE) else {}
+        options += [selector.SelectOptionDict(value=MANUAL_PREFIX + kind, label=texts[MANUAL_PREFIX + kind + more.get(kind, '')])
                     for kind in DEVICE_KINDS]
         preselected = [row.key for row in rows if row.confidence == 'high' and row.key not in self.offered]
         self.offered = self.offered | set(self.found)

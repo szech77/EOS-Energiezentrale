@@ -119,6 +119,17 @@ def test_every_field_has_a_label_and_a_help_text_in_every_step_that_shows_it(lan
         assert all(errors[key].strip() for key in FIELD_ERRORS), path
 
 
+@pytest.mark.parametrize('language', ['de', 'en', 'es'])
+def test_a_taken_wallbox_names_the_other_car_and_the_folded_section(language):
+    resource = texts(language)
+    for errors, step in (('config/error', 'config/step/vehicle_control'),
+                         ('config_subentries/vehicle/error', 'config_subentries/vehicle/step/control')):
+        messages = at(resource, errors.split('/'))
+        section = at(resource, step.split('/'))['sections'][ADVANCED]['name']
+        assert '{other}' in messages['wallbox_shared'] and '{other}' in messages['wallbox_shared_advanced']
+        assert section in messages['wallbox_shared_advanced']
+
+
 def test_the_copies_of_the_field_texts_are_up_to_date():
     spec = importlib.util.spec_from_file_location('plugin_form_texts', ROOT / 'tools' / 'plugin_form_texts.py')
     tool = importlib.util.module_from_spec(spec)

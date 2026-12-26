@@ -1,4 +1,6 @@
 """NRGkick HA entity implementation with acknowledged, stopped phase switching."""
+from dataclasses import replace
+
 from ..sdk import EntityWallbox, PluginField, PluginInfo, WallboxFeatures, entities
 
 class NRGkick(EntityWallbox):
@@ -20,6 +22,11 @@ class NRGkick(EntityWallbox):
         self.zero_sample = None
         self.zero_after = None
         self.phase_requested = None
+
+    def _read(self, states, now):
+        state = super()._read(states, now)
+        # The Home Assistant integration reports "standby" while no vehicle is plugged in.
+        return replace(state, status="disconnected") if state.status == "standby" else state
 
 
 PLUGINS = (NRGkick,)

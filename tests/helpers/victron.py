@@ -62,6 +62,12 @@ class VictronContract:
         self.ha.rows['sensor.battery']['state']='-1'
         self.assertEqual(driver.read(self.ha.rows,self.ha.now).discharge,900)
 
+    def test_a_varying_battery_voltage_does_not_rewrite_the_charge_current(self):
+        for cycle in range(10):
+            self.ha.rows['sensor.voltage']['state']='50' if cycle%2 else '51'
+            self.driver.apply(self.command(charge=4700),self.ha.rows)
+        self.assertEqual([value for entity,value in self.ha.writes if entity=='number.charge'],[92])
+
     def test_slow_soc_reports_remain_bounded_and_work_through_the_device_manager(self):
         self.driver.soc_hold_s=0  # the hold beyond the age limit has its own tests (test_soc_hold)
         self.ha.rows['sensor.soc']['last_reported']=(self.ha.now-timedelta(seconds=200)).isoformat()

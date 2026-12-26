@@ -6,12 +6,13 @@ import re
 
 from ..sdk.states import reading
 from .failsafe import failsafe_inputs
-from .controller import SHARED_BATTERY_SETTINGS, Controller
+from .controller import SHARED_BATTERY_SETTINGS, Controller, snapshot_time
 from ..eos.measurements import device_samples
 from ..measurements.consumption import ConsumptionBalance, apply_balance, split_vehicles
 from ..sdk.contracts import BatteryCommand
 from ..model.domain import battery_command, house_only, within_import_limit
 from ..sdk.values import instant
+from .devices import close_all
 from .drivers import WALLBOX_DRIVERS
 from .settings import Configuration, changed_settings, daily_settings, save
 from ..adapters.history import History
@@ -21,6 +22,14 @@ from .alignment import ChargeTransitionDisplay, report_times
 from ..vehicles.limits import optional_charger
 from ..sdk.power_supply import configured_supply, requires_pause, supply_view
 from ..vehicles.assignment import DEFAULT_WINDOW_S, Assignments, car_profile, load_assignments
+
+
+class SharedWallbox(ValueError):
+    """Two vehicles on one wallbox: ``vehicle`` names the earlier one, ``parameter`` the field of the later one."""
+
+    def __init__(self,message,vehicle,parameter):
+        super().__init__(message)
+        self.vehicle,self.parameter=vehicle,parameter
 
 
 def vehicle_options(options, *, include_vehicles=False):
@@ -35,8 +44,8 @@ def vehicle_options(options, *, include_vehicles=False):
     result=[]
     resources={options["battery_resource"]}
     identities=set()
-    controls=set()
-    devices=set()
+    controls={}  # entity a wallbox is measured or controlled with -> name of its vehicle
+    devices={}  # address of a wallbox the plugin talks to itself -> name of its vehicle
     allowed={"id","name","resource","soc_entity","soc_scale","range_entity","capacity_wh",
              "charging_efficiency","max_current_a","max_phases","wallbox_type","wallbox_parameters",
              "connected_entity"}
@@ -71,16 +80,22 @@ def vehicle_options(options, *, include_vehicles=False):
         resources.add(values["vehicle_resource"])
         if values["wallbox_type"] == "none" or values["wallbox_type"] not in WALLBOX_DRIVERS:
             raise ValueError("Each vehicle needs a supported wallbox")
-        driver=WALLBOX_DRIVERS[values["wallbox_type"]](None,json.loads(values["wallbox_parameters"]))
-        ids={driver.ids[key] for key in ("enable","current","phases","power") if driver.ids[key]}
-        if ids & controls:
-            raise ValueError("Wallbox control entities cannot be shared by vehicles")
-        controls.update(ids)
+        parameters=json.loads(values["wallbox_parameters"])
+        driver=WALLBOX_DRIVERS[values["wallbox_type"]](None,parameters)
+        # The power first: it has a field of its own on the page, the control settings are folded away.
+        ids=[driver.ids[key] for key in ("power","enable","current","phases") if driver.ids[key]]
+        shared=next((entity for entity in ids if entity in controls),None)
+        if shared:
+            field=next((field.key for field in driver.configuration
+                        if field.kind=="entity" and parameters.get(field.key,field.default)==shared),None)
+            raise SharedWallbox("Wallbox control entities cannot be shared by vehicles",controls[shared],field)
+        controls.update(dict.fromkeys(ids,values["vehicle_name"]))
         device_key=getattr(driver,"device_key",None)
         if device_key:
             if device_key in devices:
-                raise ValueError("Direct wallboxes cannot be shared by vehicles")
-            devices.add(device_key)
+                field=next((field.key for field in driver.configuration if field.key in ("url","port")),None)
+                raise SharedWallbox("Direct wallboxes cannot be shared by vehicles",devices[device_key],field)
+            devices[device_key]=values["vehicle_name"]
         result.append((identity,values))
     if vehicles_only and not result:
         raise ValueError("At least one vehicle needs a wallbox")
@@ -244,16 +259,15 @@ class FleetController(Controller):
         self.store_assignments()
 
     def close_resources(self):
-        for _, app, _ in self.controllers:
-            close = getattr(app.config.wallbox, 'close', None)
-            if close is not None:
-                close()
+        close_all([app.config.wallbox for _, app, _ in self.controllers] + [self.battery_driver])
 
     def _share_plan(self,child):
         child.eos_run=self.eos_run
         child.plan=self.plan
         child.resource_plans=self.resource_plans
+        child.plan_replaced=self.plan_replaced
         child.eos_failure_since=self.eos_failure_since
+        child.plan_request_failed=self.plan_request_failed
         child.plan_failure_since=self.plan_failure_since
         child.forecast=[dict(row) for row in self.forecast]
         child.forecast_vehicle_resource=self.forecast_vehicle_resource
@@ -295,10 +309,12 @@ class FleetController(Controller):
                 proxy.rows=None
             self.close_shadow_cycle(now)
         for _,app,_ in self.controllers:
-            app.send_measurements()
+            if not app.external_measurement_sync:
+                app.send_measurements()
 
     def fleet_tick(self,now,clock):
         rows=self.real_ha.states()
+        now=snapshot_time(rows,now)
         opts=self.config.options
         if any(app.backup_paused for _,app,_ in self.controllers):
             self.backup_paused=True
@@ -438,6 +454,7 @@ class FleetController(Controller):
                 or not any(app.control_started for _,app,_ in self.controllers)):
             self.grid_charge_refused(None)
             self.export_block_ended()
+            self.storage_log.reset()
             self.update_failsafe(None,None,active=False)
             self.live['battery_failsafe']='off'
             return
@@ -447,7 +464,12 @@ class FleetController(Controller):
         if 'battery_read' in self.read_hold:
             # A held storage reading keeps the last confirmed storage command, within the import limit.
             if self.held_charge_unsafe(grid):
-                self.battery_call(self.battery_driver.apply,self.battery_dispatch(self.export_guard(BatteryCommand('limits'),now),self.live),rows,grid=grid)
+                command=self.battery_dispatch(self.export_guard(BatteryCommand('limits'),now),self.live)
+                self.battery_call(self.battery_driver.apply,command,rows,grid=grid)
+                order,soc=failsafe_inputs(self.order_for(opts["battery_resource"],now),battery.soc,
+                                          self.config.daily["battery_min_soc"])
+                self.import_cut='measurement_missing' if grid is None else 'import_limit'
+                self.log_storage(order,soc,None,command,command,clock)
             return
         order=self.order_for(opts["battery_resource"],now)
         self.live['battery_failsafe']=self.update_failsafe(order,battery.soc)
@@ -458,16 +480,20 @@ class FleetController(Controller):
             any(app.pv_session and app.read_control_input(app.config.wallbox,rows,now,'wallbox_read').charging
                 for _,app,_ in self.controllers),
             grid,*self.metered_storage(battery.discharge,battery.charge,grid))
+        planned_command=command
         if grid is None or not (complete or portable_only):
             # Without a usable common grid reading nothing is charged from the grid.
+            self.import_cut='measurement_missing'
             command=within_import_limit(command,0,None,None,None)
         else:
             command=self.limit_import(command,grid,battery.discharge,battery.charge,pending,now)
-        if any(app.pv_support.active for _,app,_ in self.controllers):
+        pv_support=any(app.pv_support.active for _,app,_ in self.controllers)
+        if pv_support:
             command=BatteryCommand('limits',0,opts['battery_discharge_w'])
         # After the import limit and the PV support: the last word before the command is sent.
         command=self.export_guard(command,now)
         self.live['export_block']=self.export_block.state
+        sent=command
         if command is None:
             self.battery_call(self.battery_driver.release,rows,grid=grid)
             self.grid_charge_refused(None)
@@ -478,11 +504,13 @@ class FleetController(Controller):
             required=max((app.pv_support.required_w for _,app,_ in self.controllers if app.pv_support.active),default=0)
             if command.net_demand_w is not None and required:
                 command=replace(command,required_discharge_w=required)
-            self.battery_call(self.apply_battery,self.battery_driver,command,rows,grid=grid)
+            command=self.battery_call(self.apply_battery,self.battery_driver,command,rows,grid=grid)
+        self.log_storage(order,soc,planned_command,sent,command,clock,pv_support=pv_support)
 
     def release_battery(self,states):
         self.battery_driver.release(states)
         self.storage_power.confirmed(None,self.release_time())
+        self.storage_log.released()
 
     def pause_vehicles(self,states,now):
         errors=[]
@@ -564,13 +592,14 @@ class FleetController(Controller):
         return storage+super().eos_measurement_samples(battery,box)
 
     def snapshot(self,now):
-        from .charge_plans import plan_view
+        from .charge_plans import plan_view, plans_revision
         result=Controller.snapshot(self,now)
         result['control_paused']=any(app.backup_paused for _,app,_ in self.controllers)
         controllers={identity:app for identity,app,_ in self.controllers}
         result["vehicles"]=[{**payload,"vehicle_planning":controllers[payload["id"]].vehicle_planning_state(now),
                              "source_configuration":self.pv_availability.decorate(deepcopy(payload['source_configuration']),now),
                              "charge_plan_view":plan_view(controllers[payload['id']].config.daily,now,self.config.zone),
+                             "charge_plans_revision":plans_revision(controllers[payload['id']].config.daily),
                              "charge_target_soc":controllers[payload['id']].goal_target(now),
                              "charge_goal_active":controllers[payload['id']].goal_active(now),
                              "eos_run":controllers[payload['id']].eos_run_state(now),

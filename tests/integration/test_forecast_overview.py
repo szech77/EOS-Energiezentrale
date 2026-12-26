@@ -232,10 +232,11 @@ class ForecastOverviewServiceTests(unittest.IsolatedAsyncioTestCase):
             await service.async_request({})
         coordinator.eos.forecast_overview.assert_not_called()
 
-    async def test_shutdown_while_waiting_for_the_work_lock_refuses_the_request(self):
+    async def test_shutdown_while_waiting_for_another_request_refuses_the_request(self):
         coordinator = FakeCoordinator(OVERVIEW)
-        async with coordinator.work_lock:
-            pending = asyncio.create_task(ForecastOverview(coordinator).async_request({}))
+        service = ForecastOverview(coordinator)
+        async with service.lock:
+            pending = asyncio.create_task(service.async_request({}))
             await asyncio.sleep(0)
             self.assertFalse(pending.done())
             coordinator.closing = True
@@ -243,14 +244,11 @@ class ForecastOverviewServiceTests(unittest.IsolatedAsyncioTestCase):
             await pending
         coordinator.eos.forecast_overview.assert_not_called()
 
-    async def test_the_read_waits_for_the_work_lock_of_the_poll(self):
+    async def test_a_slow_eos_does_not_hold_the_work_lock_of_the_control(self):
         coordinator = FakeCoordinator(OVERVIEW)
-        async with coordinator.work_lock:
-            pending = asyncio.create_task(ForecastOverview(coordinator).async_request({}))
-            await asyncio.sleep(0)
-            self.assertFalse(pending.done())
-            coordinator.eos.forecast_overview.assert_not_called()
-        self.assertEqual((await pending)['status'], 'available')
+        coordinator.eos.forecast_overview.side_effect = lambda: self.assertFalse(coordinator.work_lock.locked()) or OVERVIEW
+        async with asyncio.timeout(5):
+            self.assertEqual((await ForecastOverview(coordinator).async_request({}))['status'], 'available')
 
 
 class EOSClientTests(unittest.TestCase):

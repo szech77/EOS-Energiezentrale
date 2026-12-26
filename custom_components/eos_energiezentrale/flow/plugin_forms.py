@@ -209,6 +209,17 @@ def plugin_field_errors(factory, values, error, shown=None, hidden=()):
     return {field.key: 'value_rejected'}
 
 
+def field_error(factory, parameter, key, hidden=()):
+    """The form error ``key`` on the field ``parameter``, on the form when that field is unknown.
+
+    A folded section shows no errors of its own: the form then shows ``key`` + ``_advanced``, which names it.
+    """
+    field = next((row for row in factory.configuration if row.key == parameter), None)
+    if field is None:
+        return {'base': key}
+    return {'base': f'{key}_advanced'} if collapsed(field, hidden) else {parameter: key}
+
+
 def page_errors(factory, values, shown, hidden=()):
     """Errors of the fields of one page on their own, before the whole device can be checked."""
     for field in shown:

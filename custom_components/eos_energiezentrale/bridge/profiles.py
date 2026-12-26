@@ -2,8 +2,9 @@
 and heat pumps, fit the physical loss model to an efficiency curve, check the limit maps and the COP against physics, save
 an edited map and remove an override of a packaged profile.
 
-The browser never talks to EOS. This service reads and writes through the integration's EOS connection, under the
-work lock like every other EOS request. Reading never changes anything. Saving changes only the device it was
+The browser never talks to EOS. This service reads and writes through the integration's EOS connection, one request of
+the page after the other but outside the work lock, so a slow EOS never delays control; writes hold the configuration
+lock of this EOS. Reading never changes anything. Saving changes only the device it was
 asked for: a profile that another device uses, or that EOS ships, is copied under a new name that only this device
 gets; saving under the name of a profile that other devices use needs the explicit confirmation of the person.
 An efficiency curve that was edited applies exactly as drawn: the known efficiency of the device for that direction is
@@ -231,7 +232,7 @@ def read_curve(access, values):
     """One direction of a device as the editor shows it, for the draft document the person is editing (``op == 'curve'``).
 
     The fit is arithmetic on what the page sent, but the axis of a battery curve ends at the highest C-rate of the devices that
-    use the profile, so the devices are read from EOS (under the work lock, like any other EOS request); nothing is written.
+    use the profile, so the devices are read from EOS; nothing is written.
     """
     devices, row = _device(access, values['device_type'], values['device_id'])
     peers = profile_peers(device_rows(devices), row)
@@ -428,6 +429,7 @@ def _persisted(access, result):
 class ProfileService:
     def __init__(self, coordinator):
         self.coordinator = coordinator
+        self.lock = asyncio.Lock()
 
     @property
     def writable(self):
@@ -443,14 +445,14 @@ class ProfileService:
             raise ValueError('Integration is stopping')
         operation = request['op']
         if operation == 'check':
-            # Pure arithmetic on what the page sent: no EOS request, so it does not wait for the work lock. A large limit map
+            # Pure arithmetic on what the page sent: no EOS request, so it does not wait for one. A large limit map
             # takes a moment to check, so it runs in the executor and never blocks the event loop.
             return await coordinator.hass.async_add_executor_job(partial(run_check, request))
         if operation in WRITING and not self.writable:
             return {'status': 'rejected', 'reason': 'read_mode'}
         work = {'overview': read_overview, 'document': partial(read_document, values=request), 'curve': partial(read_curve, values=request),
                 'save': partial(save, values=request), 'delete': partial(delete, values=request)}[operation]
-        async with coordinator.work_lock:
+        async with self.lock:
             if coordinator.closing:
                 raise ValueError('Integration is stopping')
             access = ProfileAccess(coordinator.app.config.eos)

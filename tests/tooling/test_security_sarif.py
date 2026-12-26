@@ -128,6 +128,29 @@ class SecurityReportingRequirements(TestCase):
             self.assertFalse((output / "trivy-secrets.sarif").exists())
             self.assertNotIn("sensitive-raw-content", console.getvalue())
 
+    def test_only_a_failed_dependency_audit_leaves_the_conversion_successful(self):
+        good = {"bandit": {"results": [], "errors": []}, "pip-audit": {"dependencies": []},
+                "npm-audit": {"auditReportVersion": 2, "vulnerabilities": {}},
+                "trivy": {"SchemaVersion": 2, "Results": []}, "semgrep": {}}
+        for broken, expected in (((), 0), (("pip-audit",), 0), (("npm-audit",), 0), (("pip-audit", "npm-audit"), 0),
+                                 (("bandit",), 1), (("trivy",), 1), (("semgrep",), 1), (("pip-audit", "trivy"), 1)):
+            with self.subTest(broken=broken), temporary_project_directory() as root:
+                arguments = ["security_sarif", "--output-dir", str(root / "sarif")]
+                for name, data in good.items():
+                    path = root / (name + ".json")
+                    if name not in broken:
+                        path.write_text(json.dumps(data), encoding="utf-8")
+                    arguments += ["--" + name, str(path)]
+                empty = {"version": "2.1.0", "runs": []}
+                console = StringIO()
+                with (patch("sys.argv", arguments), redirect_stdout(console),
+                      patch("tools.security_sarif.semgrep", return_value=empty)):
+                    self.assertEqual(main(), expected)
+                for name in good:
+                    report = root / "sarif" / ({"trivy": "trivy-secrets"}.get(name, name) + ".sarif")
+                    # No empty report for a failed tool: it would close the existing alerts.
+                    self.assertEqual(report.exists(), name not in broken)
+
     def test_locations_are_valid_repository_relative_uris_and_duplicate_rules_keep_all_findings(self):
         output = trivy({"SchemaVersion": 2, "Results": [{"Target": "config dir/file.yaml", "Secrets": [
             {"RuleID": "token", "Severity": "HIGH", "StartLine": line} for line in (2, 7)]}]})

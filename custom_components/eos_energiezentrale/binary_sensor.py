@@ -41,7 +41,6 @@ class EnergyBinarySensor(EnergyEntity, BinarySensorEntity):
         if self.key == 'backup_power':
             data = self.coordinator.data or {}
             return {'operating_state':data.get('power_supply', {}).get('state', 'unsupported'),
-                    'sample':data.get('power_supply', {}).get('sample'),
                     'control_paused':data.get('control_paused', False)}
         if self.key == "problem":
             return {"errors": (self.coordinator.data or {}).get("errors", {}),

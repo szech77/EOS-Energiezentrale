@@ -36,6 +36,8 @@ CONTROL_KEYS = frozenset({
     'setting_entities', 'target_control', 'charge_target', 'idle_target', 'window_times', 'window_margin_min',
     'battery_nominal_voltage', 'grid_to_battery_efficiency', 'max_current_a', 'normal_work_mode', 'export_work_mode',
     'solar_export_when_full', 'readback_timeout_s', 'current_step_a', 'current_step_percent', 'voltage_max_age_s',
+    'storage_control_mode', 'storage_default_mode', 'battery_max_charge_w', 'battery_max_discharge_w', 'block_discharge_with',
+    'power_step_w',
 })
 # Fields with valid defaults that are rarely changed: collapsed under "Erweitert".
 ADVANCED_KEYS = frozenset({
@@ -47,6 +49,7 @@ ADVANCED_KEYS = frozenset({
     'id_tag', 'phase_feedback', 'bind_address', 'password_env', 'simulate_unplugging', 'status_map', 'phases',
     'battery_power_sign', 'window_margin_min', 'battery_nominal_voltage', 'grid_to_battery_efficiency', 'max_current_a',
     'normal_work_mode', 'export_work_mode', 'solar_export_when_full', 'readback_timeout_s', 'current_step_a', 'current_step_percent', 'voltage_max_age_s',
+    'grid_power_sign', 'power_step_w',
 })
 # The generic storage reads its power from one signed sensor or from one sensor per direction; the page shows the
 # way the device has and collapses the other (``power_layout``).
@@ -56,7 +59,7 @@ DIRECTED_POWER = ('charge_power', 'discharge_power')
 WALLBOX_CONTROLS = {'generic': ('enable', 'current', 'phases', 'phase_switching')}
 # What each storage plugin knows about "Hängen PV und Speicher an einem Gerät?"; others are asked.
 PLUGIN_TOPOLOGY = {'huawei_modbus': 'hybrid', 'deye_modbus': 'hybrid', 'fronius': 'hybrid', 'fronius_modbus': 'hybrid',
-                   'solarassistant': 'hybrid', 'victron_ha': 'separate', 'victron_gx': 'separate', 'victron_modbus': 'separate'}
+                   'solarassistant': 'hybrid', 'solaredge_ha': 'hybrid', 'victron_ha': 'separate', 'victron_gx': 'separate', 'victron_modbus': 'separate'}
 # Values a storage's own inverter may report instead of the house values (PV, AC output, grid); collapsed on the
 # measurements page of a storage and never suggested. A Victron following a grid setpoint needs its grid sensor.
 INVERTER_SECTION = 'inverter_values'
@@ -105,18 +108,27 @@ CONTROL_STYLES = {
                       ControlStyle('remote', (('remote_control', True),), ('grid_discharge_supported',))),
     'deye_modbus': (ControlStyle('observe', (('remote_control', False),)),
                     ControlStyle('remote', (('remote_control', True),), ('grid_discharge_supported',))),
+    'sma_modbus': (ControlStyle('observe', (('remote_control', False),)),
+                   ControlStyle('remote', (('remote_control', True),), ('grid_charge_supported',))),
     'fronius_modbus': (ControlStyle('remote', (), ('grid_discharge_supported',)),),
     'solarassistant': (ControlStyle('observe', (('control_enabled', False),)),
                        ControlStyle('remote', (('control_enabled', True),),
                                     ('target_control', 'charge_target', 'idle_target', 'window_times',
                                      'grid_discharge_supported'))),
+    'solaredge_ha': (ControlStyle('observe', (('control_enabled', False),)),
+                     ControlStyle('remote', (('control_enabled', True),),
+                                  ('storage_control_mode', 'storage_default_mode', 'charge_limit', 'discharge_limit',
+                                   'battery_max_charge_w', 'battery_max_discharge_w', 'block_discharge_with',
+                                   'grid_discharge_supported'))),
 }
 STYLE_KEYS = ('observe', 'modes', 'setpoint', 'remote', 'device')
 
 # Integration (entity platform) of each plugin, for suggestions; the reverse of ``plugin_choice``.
-PLUGIN_PLATFORMS = {'huawei_modbus': ('huawei_solar',), 'victron_gx': ('victron_gx',), 'victron_ha': ('victron_mqtt',),
-                    'fronius': ('fronius_modbus',), 'fronius_modbus': ('fronius',), 'nrgkick': ('nrgkick',),
+PLUGIN_PLATFORMS = {'huawei_modbus': ('huawei_solar',), 'sma_modbus': ('sma',), 'victron_gx': ('victron_gx',), 'victron_ha': ('victron_mqtt',),
+                    'fronius': ('fronius_modbus',), 'fronius_modbus': ('fronius',), 'solaredge_ha': ('solaredge_modbus',), 'nrgkick': ('nrgkick',),
                     'goe_http_v2': ('goecharger_api2', 'goecharger')}
+# Integration whose config entry holds the address (``host``) of the device the plugin talks to itself.
+HOST_PLATFORMS = {'sma_modbus': 'sma'}
 # Integrations of cars: their sensors are the vehicle's own measurements.
 CAR_PLATFORMS = ('tesla_fleet', 'teslemetry', 'tessie', 'bmw_connected_drive', 'volkswagencarnet',
                  'volkswagen_we_connect_id', 'myskoda', 'renault', 'kia_uvo', 'hyundai_kia_connect', 'mbapi2020',
@@ -144,6 +156,9 @@ HINTS = {
     'inverter_ac': Hint('power', ('W', 'kW'), ('inverter', 'wechselrichter', 'ac_power', 'active_power', 'wirkleistung')),
     'house_total': Hint('power', ('W', 'kW'), ('consumption', 'verbrauch', 'load', 'house', 'haus', 'home_power')),
     'mode': Hint(None, (), ('mode', 'modus', 'control', 'steuer', 'betriebsart')),
+    'storage_control_mode': Hint(None, (), ('storage_control_mode',)),
+    'storage_default_mode': Hint(None, (), ('storage_default_mode',)),
+    'inverter_dc': Hint('power', ('W', 'kW'), ('dc_power',), ('battery', 'batterie', 'akku')),
     'ess_mode': Hint(None, (), ('ess', 'mode', 'modus')),
     'charge_limit': Hint(None, (), ('charge', 'lade', 'charging'), DISCHARGE),
     'pv_limit': Hint(None, (), ('pv_charge', 'charge_limit', 'charge', 'lade'), DISCHARGE + ('grid',)),

@@ -204,6 +204,20 @@ class ReadingTests(ProfileServiceCase):
         self.assertEqual(self.eos.writes(), [])
         self.assertEqual(self.coordinator.successes, ['profiles'])
 
+    async def test_requests_to_eos_never_hold_the_work_lock_of_the_control(self):
+        locked = []
+        original = self.eos.request
+
+        def request(*args, **options):
+            locked.append(self.coordinator.work_lock.locked())
+            return original(*args, **options)
+
+        with patch('custom_components.eos_energiezentrale.energy.adapters.eos_profiles.request', request):
+            await self.ask(op='overview')
+            await self.save()
+        self.assertTrue(locked)
+        self.assertNotIn(True, locked)
+
     async def test_an_eos_without_the_profile_store_is_unsupported(self):
         self.eos.fail['GET', '/v1/profile'] = http_error(404)
         answer = await self.ask(op='overview')

@@ -33,6 +33,11 @@ def instruction(when, mode="IDLE", factor=1):
                 operation_mode_factor=factor, type="FRBCInstruction")
 
 
+def own_records(caplog):
+    """The integration's own log records; other libraries such as asyncio may log at any time."""
+    return [record for record in caplog.records if record.name.startswith('custom_components.eos_energiezentrale')]
+
+
 @contextmanager
 def temporary_project_directory():
     # Outside the repository: a synchronised folder (e.g. OneDrive) briefly locks fresh files, and the

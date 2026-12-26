@@ -6,10 +6,13 @@ and https://manuals.fronius.com/html/4204102649/en-US.html .
 from math import floor, isfinite
 import struct
 
-from ._transport.modbus_tcp import ModbusTCP, ModbusError, checked_host
+from ._transport.modbus_tcp import ModbusTCP, ModbusError, checked_host, register_value
 from ..sdk import (
     BatteryDriver, BatteryFeatures, BatteryReading, Measurement, PluginField, PluginInfo, parameters,
 )
+
+# Offsets in the SunSpec storage model (124) the plugin writes.
+SETTINGS = {3: "storage_control_mode", 10: "charge_discharge_rate", 13: "rate_timeout", 15: "grid_charging"}
 
 
 def signed(value):
@@ -57,6 +60,8 @@ class FroniusModbus(BatteryDriver):
         self.ids = {key: "" for key in ("soc", "charge_power", "discharge_power", "mode")}
         self.features = BatteryFeatures(grid_discharge=values["grid_discharge_supported"])
         self.client = ModbusTCP(host, int(values["port"]), int(values["unit_id"]))
+        self.client.on_write = self._written_register
+        self.rate_scale = 0
         grid_host=checked_host(values['grid_meter_host']) if values['grid_meter_host'] else host
         grid_port=values['grid_meter_port']
         if grid_port!=int(grid_port) or not 0<=grid_port<=65535:
@@ -84,6 +89,11 @@ class FroniusModbus(BatteryDriver):
         from ._transport.fronius_site import endpoint
         host,port,unit=endpoint(self)
         return f'modbus:{host}:{port}:{unit}'
+
+    def close(self):
+        for driver in [self] + ([device.driver for device in self.site.devices[1:]] if self.site else []):
+            driver.client.close()
+            driver.grid_client.close()
 
     @property
     def requires_dispatch_context(self):
@@ -327,6 +337,21 @@ class FroniusModbus(BatteryDriver):
     def _write(self, offset, values):
         self.client.write(self.model + 2 + offset, values)
 
+    def _written_register(self, address, words):
+        offset = address - self.model - 2
+        if offset == 10:
+            # Both rates in percent of the reference power: discharging first, then charging.
+            value = " / ".join(f"{register_value([word]) * 10 ** self.rate_scale:g} %" for word in words)
+        else:
+            value = register_value(words)
+        self.written(SETTINGS.get(offset, f"register_{address}"), value)
+
+    def write_sources(self):
+        if not self.site:
+            return ((None, self),)
+        return tuple((None if device.name == "primary" else device.name, device.driver)
+                     for device in self.site.batteries)
+
     def _apply(self, command, states):
         if self.site:
             return self.site.apply(command,states)
@@ -342,6 +367,8 @@ class FroniusModbus(BatteryDriver):
         maximum = data[0] * 10 ** power_scale
         if not 0 < maximum <= 1000000:
             raise ModbusError("Invalid battery reference power")
+
+        self.rate_scale = rate_scale
 
         def rate(watts):
             return floor(min(100, watts / maximum * 100) / 10 ** rate_scale + 1e-9)

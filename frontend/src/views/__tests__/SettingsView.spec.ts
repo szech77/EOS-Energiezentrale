@@ -218,9 +218,7 @@ describe('settings', () => {
     await set('co2_factor_g', '350')
     await click('#savebar .btn.primary')
     expect(calls).toContainEqual(['accounting', { settings: {
-      pv_price_ct: 8.2, charge_efficiency: 0.95, discharge_efficiency: 0.95, capacity_wh: 20000, base_price_eur_month: 12,
-      base_price_history: [{ valid_from: '', period: 'month', amount_eur: 14.5 }],
-      pv_price_source: 'manual', efficiency_source: 'eos', initial_price_ct: null, co2_factor_g: 350,
+      pv_price_ct: 8.2, pv_price_source: 'manual', base_price_history: [{ valid_from: '', period: 'month', amount_eur: 14.5 }], co2_factor_g: 350,
     } }])
     expect(page.costsChanged.count).toBe(1)
     expect(calls.filter(([action, values]) => action === 'accounting' && values['period'] === 'day')).toHaveLength(2)
@@ -250,7 +248,7 @@ describe('settings', () => {
   it.each(['de', 'en'] as const)('edit dated monthly and daily fees, reload and discard in %s', async code => {
     let saved: Record<string, unknown> = { ...costs.settings }
     const { input, set, click, calls, text, messages, $ } = open({}, { code, request: (action, values) => {
-      if (action === 'accounting' && values['settings']) saved = values['settings'] as Record<string, unknown>
+      if (action === 'accounting' && values['settings']) saved = { ...saved, ...values['settings'] as Record<string, unknown> }
       return { ...costs, settings: saved }
     } })
     await flush()
@@ -288,7 +286,7 @@ describe('settings', () => {
   it.each(['de', 'en'] as const)('save a dated fixed kWh price, reload, toggle and discard in %s', async code => {
     let saved: Record<string, unknown> = { ...costs.settings }
     const { $, input, set, click, calls, messages } = open({}, { code, request: (action, values) => {
-      if (action === 'accounting' && values['settings']) saved = values['settings'] as Record<string, unknown>
+      if (action === 'accounting' && values['settings']) saved = { ...saved, ...values['settings'] as Record<string, unknown> }
       return { ...costs, settings: saved }
     } })
     await flush()

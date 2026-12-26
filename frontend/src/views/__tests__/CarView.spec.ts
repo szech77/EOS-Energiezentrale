@@ -89,6 +89,22 @@ describe('a vehicle page', () => {
     expect(text('#car-goal')).not.toContain('Reichweite')
   })
 
+  it('calls a goal missed only when the forecast reaches the departure', async () => {
+    const hour = 3_600_000
+    const idle = (hours: number) => Array.from({ length: hours }, (_, index) => ({ time: new Date(NOW + index * hour).toISOString(),
+      end: new Date(NOW + (index + 1) * hour).toISOString(), car: 0, car_soc: 40, grid: 0, price: 30, solar: 0, house_total: 500 }))
+    const goalText = async (departure: number) => {
+      freshRoot()
+      const { text } = open('car/id4', fleet({ charge_plan: chargePlan({ forecast: idle(48), charge_departure: new Date(NOW + departure * hour).toISOString() }) }))
+      await flush()
+      return text('#car-goal p')
+    }
+    expect(await goalText(24)).toContain('EOS plant bis zur Abfahrt kein Laden. Laut Plan wird das Ziel erst nach der Abfahrt erreicht.')
+    const open120 = await goalText(120)
+    expect(open120).toContain('Die Prognose von EOS reicht noch nicht bis zur Abfahrt.')
+    expect(open120).not.toMatch(/kein Laden|erst nach der Abfahrt/)
+  })
+
   it('shows the reported or the estimated range', async () => {
     const shown = async (live: VehicleData['live']) => {
       const { text } = open('car/id4', fleet({ live: { car: 0, soc_source: 'vehicle', ...live } }))
@@ -152,6 +168,26 @@ describe('a vehicle page', () => {
     expect(text('#car-plan .notice-card')).toContain('80 % um ≈ 16:49')
     expect(text('.cp-compare .win small')).toBe('Sofort laden (aktiv)')
     expect($('#car-plan')?.classList.contains('overridden')).toBe(true)
+  })
+
+  it('tells that fast charging ends at its own target below that of the plan', async () => {
+    const { text } = open('car/id4', fleet({ charge_plan: chargePlan({ settings: { fast: true, target_soc: 60 } }) }))
+    await flush()
+    expect(text('#car-plan .notice-card')).toContain('nur bis zum Schnellladeziel von 60 %')
+    expect(text('#car-plan .notice-card')).not.toContain('80 % um')
+    // The box compares up to the target of the plan, which this charge never reaches: it is not the running one.
+    expect(text('.cp-compare')).toContain('Sofort laden')
+    expect(text('.cp-compare')).not.toContain('(aktiv)')
+    expect(text('.cp-compare .win')).toBe('')
+  })
+
+  it('does not claim fast charging once its target is reached', async () => {
+    const { text } = open('car/id4', fleet({ charge_plan: chargePlan({
+      live: { car_soc: 60, car_connected: true }, settings: { fast: true, target_soc: 60 } }) }))
+    await flush()
+    expect(text('#car-plan .panel-heading .tag')).toBe('Schnellladeziel erreicht')
+    expect(text('#car-plan .notice-card')).toContain('Schnellladeziel von 60 % erreicht')
+    expect(text('#car-plan .notice-card')).not.toContain('voller Leistung')
   })
 
   it('links a suspended plan to the diagnostics and only displays a read-only plan', async () => {

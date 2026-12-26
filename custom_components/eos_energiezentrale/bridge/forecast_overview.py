@@ -2,7 +2,7 @@
 
 EOS prepares the forecasts, the measured values next to them and the plan (``GET /v1/prediction/overview``);
 the browser never talks to EOS. This service reads the answer through the integration's EOS connection,
-under the work lock like every other EOS request, and keeps it for five minutes, so reloads and several
+outside the work lock, so a slow EOS never delays control, and keeps it for five minutes, so reloads and several
 open panels cost one request. The facts the page states are worked out here, not in the browser: the price levels,
 the cheapest stretch and the price as days by hours (``price_facts``, from the overview itself) and what the battery
 left at the plan end saves and what the plan cost is made of (``plan_value``, from the answer of the optimizer);
@@ -34,19 +34,18 @@ class ForecastOverview:
         async with self.lock:
             if self.cached is not None and monotonic() - self.cached[0] < OVERVIEW_REFRESH_S:
                 return self.cached[1]
-            async with coordinator.work_lock:
-                if coordinator.closing:
-                    raise ValueError('Integration is stopping')
-                try:
-                    overview = await coordinator.hass.async_add_executor_job(coordinator.app.config.eos.forecast_overview)
-                    if overview is not None and not isinstance(overview, dict):
-                        raise ValueError('Invalid EOS forecast overview')
-                except (OSError, ValueError, HTTPException) as error:
-                    # The previous answer stays on the page; the next request asks EOS again.
-                    coordinator.report_notice('forecast_overview', 'forecast_overview', failure_details(error))
-                    return {'status': 'unavailable', 'overview': None, 'fetched_at': None}
-                value, failed = await self.read_plan_value() if overview is not None else (None, False)
-                facts = await self.read_price_facts(overview) if overview is not None else None
+            if coordinator.closing:
+                raise ValueError('Integration is stopping')
+            try:
+                overview = await coordinator.hass.async_add_executor_job(coordinator.app.config.eos.forecast_overview)
+                if overview is not None and not isinstance(overview, dict):
+                    raise ValueError('Invalid EOS forecast overview')
+            except (OSError, ValueError, HTTPException) as error:
+                # The previous answer stays on the page; the next request asks EOS again.
+                coordinator.report_notice('forecast_overview', 'forecast_overview', failure_details(error))
+                return {'status': 'unavailable', 'overview': None, 'fetched_at': None}
+            value, failed = await self.read_plan_value() if overview is not None else (None, False)
+            facts = await self.read_price_facts(overview) if overview is not None else None
             coordinator.report_success('forecast_overview')
             result = {'status': 'available' if overview is not None else 'unsupported', 'overview': overview,
                       'fetched_at': datetime.now(timezone.utc).isoformat() if overview is not None else None}

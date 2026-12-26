@@ -12,7 +12,7 @@ const form = ref<HTMLFormElement | null>(null)
 const steps = ['intro', 'location', 'pv', 'hardware', 'prices', 'planning', 'review']
 const fields = {
   location: [['latitude', -90, 90, 'any'], ['longitude', -180, 180, 'any']],
-  planning: [['horizon_hours', 1, 48, 1], ['prediction_hours', 24, 168, 1], ['interval_seconds', 60, 3600, 1]],
+  planning: [['horizon_hours', 1, 48, 1], ['prediction_hours', 24, 168, 1], ['interval_seconds', 60, 3000, 1]],
   plane: [['peakpower', .01, 1000, 'any'], ['surface_tilt', 0, 90, 'any'], ['surface_azimuth', 0, 360, 'any'],
     ['inverter_paco', 1, 1000000, 1], ['loss', 0, 100, 'any']],
 } as const

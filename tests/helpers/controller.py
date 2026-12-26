@@ -36,6 +36,22 @@ OPTIONS = {
 }
 
 
+def operate(app, cycles=1, second=0):
+    """Cycles of the control loop as in operation, with its handling of failures, all ``second`` s after ``NOW``.
+
+    Returns after each cycle whether control is still on. Accounting and appliances are not part of it."""
+    from custom_components.eos_energiezentrale import coordinator
+    loop, armed = Mock(app=app, closing=False), []
+    loop.accounting.open.side_effect = OSError('no accounting in this test')
+    with (patch.object(coordinator, 'datetime') as clock, patch.object(coordinator, 'monotonic', return_value=second),
+          patch('custom_components.eos_energiezentrale.energy.control.controller.monotonic', return_value=second)):
+        clock.now.return_value = NOW + timedelta(seconds=second)
+        for _ in range(cycles):
+            coordinator.EnergyCoordinator._tick(loop)
+            armed.append(app.armed)
+    return armed
+
+
 def wallbox(*, watts=0, status="connected", enabled=False, phases=3, amps=6, step=.1):
     return WallboxReading(watts, status, enabled, phases, amps, step, 16, NOW)
 

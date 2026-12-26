@@ -128,9 +128,6 @@ jobs:
       contents: read
       actions: read
       security-events: write
-    outputs:
-      accept_dependency_findings: ${{ steps.dependency_findings.outputs.accept }}
-      dependency_advisories: ${{ steps.dependency_findings.outputs.advisories }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,10 +149,12 @@ jobs:
       - name: Audit development and Home Assistant test dependencies
         id: audit
         continue-on-error: true
+        timeout-minutes: 4
         run: python -m pip_audit -r requirements-dev.txt -r requirements-test.txt --strict --format json --output "$RUNNER_TEMP/pip-audit.json"
       - name: Audit frontend dependencies
         id: npm_audit
         continue-on-error: true
+        timeout-minutes: 2
         working-directory: frontend
         run: npm audit --audit-level=moderate --json > "$RUNNER_TEMP/npm-audit.json"
       - name: Install verified native Semgrep engine
@@ -203,9 +202,8 @@ jobs:
           sarif_file: .security-results
           category: source-security
           wait-for-processing: true
-      # Known advisories of a complete audit await acceptance in dependency_findings,
-      # unless a required reviewer of that environment dismissed each of them in Code
-      # scanning; a scanner error or an incomplete report fails here.
+      # Known advisories and a failed or incomplete dependency audit are warnings here; the
+      # release workflow audits again and asks for an acceptance.
       - name: Classify dependency audit results
         id: dependency_findings
         if: ${{ !cancelled() }}
@@ -213,13 +211,10 @@ jobs:
         env:
           AUDIT: ${{ steps.audit.outcome }}
           NPM_AUDIT: ${{ steps.npm_audit.outcome }}
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
         run: >-
           python tools/dependency_audit.py classify
           --pip-audit-outcome "$AUDIT" --pip-audit "$RUNNER_TEMP/pip-audit.json"
           --npm-audit-outcome "$NPM_AUDIT" --npm-audit "$RUNNER_TEMP/npm-audit.json"
-          --repository "$REPOSITORY" --environment dependency-findings
           --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
       - name: Enforce scanner and reporting results
         if: ${{ !cancelled() }}
@@ -228,8 +223,7 @@ jobs:
           AUDIT: ${{ steps.audit.outcome }}
           NPM_AUDIT: ${{ steps.npm_audit.outcome }}
           FINDINGS: ${{ steps.dependency_findings.outcome }}
-          ACCEPT: ${{ steps.dependency_findings.outputs.accept }}
-          DISMISSED: ${{ steps.dependency_findings.outputs.dismissed }}
+          REPORTED: ${{ steps.dependency_findings.outputs.accept }}
           SEMGREP_TOOLS: ${{ steps.semgrep_tools.outcome }}
           SEMGREP_RULES: ${{ steps.semgrep_rules.outcome }}
           SEMGREP: ${{ steps.semgrep.outcome }}
@@ -239,7 +233,7 @@ jobs:
         run: |
           test "$BANDIT" = success
           test "$FINDINGS" = success
-          if [ "$ACCEPT" != true ] && [ "$DISMISSED" != true ]; then
+          if [ "$REPORTED" != true ]; then
             test "$AUDIT" = success
             test "$NPM_AUDIT" = success
           fi
@@ -249,37 +243,6 @@ jobs:
           test "$SECRETS" = success
           test "$REPORTS" = success
           test "$UPLOAD" = success
-
-  # Waits for a required reviewer of the protected dependency-findings environment when
-  # the audits found only known advisories. Approve accepts them for this run; Reject
-  # or a missing protection rule fails the required checks.
-  dependency_findings:
-    name: Accept dependency findings
-    needs: security
-    if: >-
-      ${{ !cancelled() && github.event_name != 'schedule' && needs.security.result == 'success' &&
-      needs.security.outputs.accept_dependency_findings == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment: dependency-findings
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-      - name: Require a protected environment and record the accepted advisories
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          ADVISORIES: ${{ needs.security.outputs.dependency_advisories }}
-        run: |
-          python tools/dependency_audit.py require-reviewers --repository "$REPOSITORY" --environment dependency-findings
-          echo "Accepted dependency advisories for this run: $ADVISORIES" >> "$GITHUB_STEP_SUMMARY"
 
   integration:
     name: Home Assistant and HACS metadata
@@ -333,13 +296,12 @@ jobs:
 
   clean_changelog:
     name: Remove released entries from branch draft
-    needs: [tests, frontend, security, dependency_findings, integration]
+    needs: [tests, frontend, security, integration]
     # The skipped reuse job is an ancestor; without a status function GitHub would skip
     # this job, so the results of its direct needs are checked explicitly.
     if: >-
       !cancelled() && needs.tests.result == 'success' && needs.frontend.result == 'success' &&
       needs.security.result == 'success' &&
-      (needs.dependency_findings.result == 'success' || needs.dependency_findings.result == 'skipped') &&
       needs.integration.result == 'success' &&
       github.event_name == 'push' &&
       github.repository == 'Akkudoktor-EOS/EOS-Energiezentrale' &&
@@ -369,7 +331,7 @@ jobs:
 
   required:
     name: Required checks
-    needs: [reuse, tests, frontend, security, dependency_findings, integration, release_metadata, clean_changelog]
+    needs: [reuse, tests, frontend, security, integration, release_metadata, clean_changelog]
     # The scheduled scan only refreshes Code scanning; its result is the security job's.
     if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
@@ -380,8 +342,6 @@ jobs:
           TESTS: ${{ needs.tests.result }}
           FRONTEND: ${{ needs.frontend.result }}
           SECURITY: ${{ needs.security.result }}
-          FINDINGS: ${{ needs.dependency_findings.result }}
-          ACCEPT: ${{ needs.security.outputs.accept_dependency_findings }}
           INTEGRATION: ${{ needs.integration.result }}
           RELEASE: ${{ needs.release_metadata.result }}
           CLEANUP: ${{ needs.clean_changelog.result }}
@@ -410,11 +370,6 @@ jobs:
             test "$INTEGRATION" = success
           fi
           test "$SECURITY" = success
-          if [ "$ACCEPT" = true ]; then
-            test "$FINDINGS" = success
-          else
-            test "$FINDINGS" = skipped
-          fi
           test "$RELEASE" = success
           if [ "$CLEANUP_EXPECTED" = true ]; then
             test "$CLEANUP" = success

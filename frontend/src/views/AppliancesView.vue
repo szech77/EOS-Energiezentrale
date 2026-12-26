@@ -166,6 +166,7 @@ const open = (item: Appliance) => item.state !== 'off' && item.state !== 'missed
     <button v-if="!draft && !unreadable" type="button" class="btn primary" data-appliance-action="add" @click="edit()">+ {{ t('appliances.add') }}</button>
   </div>
   <p class="footnote">{{ t('appliances.intro') }}</p>
+  <a class="plan-link" href="#writes">{{ t('writes.link') }}</a>
   <p v-if="snapshot.appliances_status" class="appliance-alert" role="status">{{ t(`appliances.status_${snapshot.appliances_status}`) }}</p>
 
   <form v-if="draft" id="appliance-form" ref="form" class="appliance-form" novalidate @submit.prevent="save">

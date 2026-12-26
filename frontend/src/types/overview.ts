@@ -25,6 +25,8 @@ export interface OverviewSnapshot extends DeviceSnapshot {
   /** EOS status of the backend; "plan_available" also holds for a valid plan without any instruction. */
   readonly eos_status?: string
   readonly plan_events?: readonly PlanEvent[]
+  /** End of the plan in force; null without a valid plan. */
+  readonly plan_end?: string | null
   readonly pv_daily_forecast?: readonly { readonly kwh?: number | null }[]
   readonly weather?: WeatherNow
   /** Today's report of the ledger (accounting.py), including the savings. */
@@ -90,6 +92,7 @@ export interface TileValue {
   readonly range_estimated?: boolean
   readonly connected?: boolean | null
   readonly charging_w?: number | null
+  readonly charging?: boolean
   readonly target_soc?: number | null
   readonly reached_at?: string | null
   readonly plan_state?: string | null

@@ -150,7 +150,7 @@ export function createOverviewTiles(host: Host, format: Format, plan?: PlanOverv
     if (!value?.available) return unavailable(heading, false)
     const range = isNumber(value.range_km) ? `${value.range_estimated ? '≈ ' : ''}${host.decimal(value.range_km, 0)} km` : ''
     const status = value.connected === false ? t('overview.vehicle_unplugged')
-      : isNumber(value.charging_w) && value.charging_w >= 50 ? t('overview.vehicle_charging', { power: format.power(value.charging_w) })
+      : value.charging ? t('overview.vehicle_charging', { power: format.power(value.charging_w) })
         : value.connected ? t('overview.vehicle_plugged') : ''
     const goal = value.reached_at && isNumber(value.target_soc) && value.connected !== false
       ? t('overview.vehicle_goal', { soc: format.percentText(value.target_soc), time: format.whenDated(value.reached_at) }) : ''

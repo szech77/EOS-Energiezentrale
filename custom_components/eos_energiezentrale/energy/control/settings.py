@@ -15,7 +15,7 @@ from ..sdk.values import instant, number
 from .drivers import BATTERY_DRIVERS, WALLBOX_DRIVERS
 from ..sdk.failures import BackendError
 from .resources import validate_resources
-from .charge_plans import validate_calendar, validate_plans
+from .charge_plans import plans_revision, validate_calendar, validate_plans
 from ..adapters.storage import save_json
 from .shadow import AreaAdapter, ShadowState
 
@@ -139,7 +139,13 @@ def daily_settings(raw, interval):
 
 
 def changed_settings(previous, changes, interval):
-    """Reject obsolete single-plan edits once the goal list is in use."""
+    """Reject obsolete single-plan edits once the goal list is in use, and goals edited from an older list."""
+    revision = changes.get('charge_plans_revision')
+    if revision is not None:
+        # The list replaces the saved one: goals somebody else saved meanwhile must not disappear unseen.
+        if revision != plans_revision(previous):
+            raise BackendError('Charging goals were changed meanwhile', reason='goals_conflict', fields=('charge_plans',))
+        changes = {key: value for key, value in changes.items() if key != 'charge_plans_revision'}
     legacy = {'schedule', 'departure', 'departure_time', 'weekdays'}
     if previous.get('charge_plans') is not None and changes.keys() & legacy and 'charge_plans' not in changes:
         raise BackendError('Edit charging goals in the vehicle panel', reason='invalid_schedule',

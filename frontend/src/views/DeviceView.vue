@@ -17,6 +17,7 @@ const usage = computed(() => device.value === 'house' || device.value === 'heat'
 
 <template>
   <a v-if="usage" class="back usage-link" :href="`#usage/${route.key}`">{{ host.t('billing.open') }}</a>
+  <a v-if="device === 'battery'" class="back usage-link" href="#writes">{{ host.t('writes.link') }}</a>
   <KpiCards :cards="cards" />
   <ChartPanel :charts="charts">
     <template v-if="device === 'battery' && data" #timeline>

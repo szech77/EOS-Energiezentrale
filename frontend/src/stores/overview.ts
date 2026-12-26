@@ -5,7 +5,7 @@ import { useForecastOverview, type ForecastLoader } from '@/composables/useForec
 import { createFlowNodes, type FlowNodes } from '@/utils/energyFlow'
 import { createFormat, type Format } from '@/utils/format'
 import { createStateLabels, type StateLabels } from '@/utils/modes'
-import { createPlanOverview, PLAN_DEFAULT, type PlanOverview, type PlanRange } from '@/utils/planOverview'
+import { createPlanOverview, type PlanOverview, type PlanRange } from '@/utils/planOverview'
 
 /** State of the overview page: the current snapshot and its presentation helpers. */
 export interface OverviewStore {
@@ -21,8 +21,8 @@ export interface OverviewStore {
   readonly plan: PlanOverview
   /** The forecast overview of EOS; the plan takes the heat pump plan, the prices and the outlook beyond 24 h from it. */
   readonly forecast: ForecastLoader
-  /** Hours the plan shows; a range the plan does not offer falls back to the next shorter one. */
-  readonly planRange: Ref<PlanRange>
+  /** Range of the plan the viewer chose, null without a choice; what is shown then follows the plan. */
+  readonly planRange: Ref<PlanRange | null>
 }
 
 export const OVERVIEW_STORE: InjectionKey<OverviewStore> = Symbol('eos-overview')
@@ -41,7 +41,7 @@ export function createOverviewStore(host: Host, snapshot: ShallowRef<OverviewSna
     flow: createFlowNodes(host, format),
     plan: createPlanOverview(host, format, states),
     forecast,
-    planRange: ref<PlanRange>(PLAN_DEFAULT),
+    planRange: ref<PlanRange | null>(null),
   }
 }
 

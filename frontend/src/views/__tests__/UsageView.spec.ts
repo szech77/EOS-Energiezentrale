@@ -222,6 +222,17 @@ describe('report pages', () => {
     }
   })
 
+  it('show the daily average of the PV generation next to it', async () => {
+    const bins = Array.from({ length: 30 }, (_, index) => ({ time: `2026-11-${String(index + 1).padStart(2, '0')}`, ...pvAmount(8) }))
+    const data = report({ period: 'month', date: '2026-11-01', end: '2026-12-01', base_start: '2026-11-01', base_days: 30, settings: {},
+      consumers: { house: { total: pvAmount(240), bins } } })
+    const page = open(() => data)
+    page.page.show('pv')
+    await flush()
+    expect(page.kpis()[0]?.[1]).toBe('240 kWh')
+    expect(page.kpis()[0]?.[2]).toBe('Ø 8 kWh pro Tag')
+  })
+
   it('place the backend unit price under the cost figure of every consumer and mark estimates', async () => {
     for (const key of ['house', 'heat', 'car', 'car/one']) {
       const data = report({ date: '2026-02-01', end: '2026-03-01', consumers: { [key]: { total: amount(4, 1), bins: [] } } }, ['house', 'heat', 'car', key])

@@ -98,10 +98,12 @@ def test_beta_revision_word_does_not_change_the_major_minor_control_threshold():
 @pytest.mark.parametrize('mode,charge,discharge,grid,battery,amps,outgoing,expected',[
     ('grid_charge',2000,0,1000,0,40,0,3000),
     ('limits',5000,3000,1000,0,100,300,0),
-    ('block_discharge',5000,3000,1000,0,100,0,1000),
+    ('block_discharge',5000,3000,1000,0,100,0,0),
+    ('block_discharge',2000,3000,-1200,0,40,0,0),
     ('grid_discharge',0,2000,1000,0,0,200,-1000),
     ('limits',2000,3000,-1200,0,40,300,0),
-    ('limits',0,0,1000,-500,0,0,1500),
+    ('limits',0,0,1000,-500,0,0,0),
+    ('limits',0,0,-1200,0,0,0,-1200),
 ])
 def test_mode_budgets_scaling_and_versioned_setpoint(mode,charge,discharge,grid,battery,amps,outgoing,expected,firmware):
     with gx(grid_discharge_supported=True,legacy_control_enabled=True) as (driver,server,_):
@@ -116,6 +118,20 @@ def test_mode_budgets_scaling_and_versioned_setpoint(mode,charge,discharge,grid,
         assert server.writes[-1][0]==setpoint_address or expected==50
         before=list(server.writes)
         driver.apply(command(mode,charge,discharge),{})
+        assert server.writes==before
+
+
+@pytest.mark.parametrize('firmware',[0x0349,0x0350])
+@pytest.mark.parametrize('mode,discharge,soc',[('block_discharge',3000,60),('limits',0,60),('limits',3000,20)])
+def test_blocked_discharge_holds_a_zero_setpoint_while_the_load_changes(mode,discharge,soc,firmware):
+    with gx(legacy_control_enabled=True) as (driver,server,_):
+        server.registers[834]=firmware;server.registers[843]=soc
+        driver.apply(command(mode,5000,discharge),{})
+        assert server.registers[2704]==0 and target(server)==0
+        before=list(server.writes)
+        for grid in (300,1450,45):
+            server.registers[820]=grid
+            driver.apply(command(mode,5000,discharge),{})
         assert server.writes==before
 
 
@@ -435,3 +451,20 @@ def test_a_value_the_gx_never_reports_stops_control_with_the_reason(immediate_no
         details=driver.telemetry_status[0]['details']
         assert (details['stage'],details['address'],details['reason'])==('write_confirmation',2705,'readback_mismatch')
         assert 'exception_code' not in details or details['exception_code'] is None
+
+
+def test_a_battery_voltage_at_a_rounding_edge_does_not_rewrite_the_charge_current():
+    with gx(max_charge_current=200) as (driver,server,_):
+        sent=[]
+        write=driver.client.write
+        driver.client.write=lambda address,values:(sent.append((address,values)),write(address,values))
+        def apply(voltage,charge=4700):
+            server.registers[840]=voltage*10
+            driver.apply(command(charge=charge),{})
+        for cycle in range(20): apply(50 if cycle%2 else 51)
+        # 92 A at 51 V, 94 A at 50 V: the lower current stays.
+        assert [values for address,values in sent if address==2705]==[[92]]
+        # A smaller and a larger budget, and a lasting change of the voltage, are followed at once.
+        sent.clear()
+        apply(51,charge=4590);apply(51,charge=4700);apply(47)
+        assert [values for address,values in sent if address==2705]==[[90],[92],[100]]

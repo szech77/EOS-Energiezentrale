@@ -95,7 +95,8 @@ export function createAppStore(environment: AppEnvironment): AppStore {
   const formats = new Map<string, Intl.NumberFormat>()
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let timers: ReturnType<typeof setInterval>[] = []
-  let refreshing = false
+  let refreshing: Promise<void> | null = null
+  let following: Promise<void> | null = null
   let historyRefreshing = false
 
   const t: Host['t'] = (key, values = {}) => {
@@ -115,9 +116,7 @@ export function createAppStore(environment: AppEnvironment): AppStore {
   }
   const snapshotTime = () => Date.parse(snapshot.value.live?.time ?? '') || Date.now()
 
-  async function refresh() {
-    if (refreshing) return
-    refreshing = true
+  async function readSnapshot() {
     try {
       snapshot.value = await bridge.request<AppSnapshot>('snapshot')
       now.value = snapshotTime()
@@ -125,9 +124,16 @@ export function createAppStore(environment: AppEnvironment): AppStore {
     } catch {
       // Shown as a browser notice; the authenticated bridge already reported the request.
       connectionFailure.value = true
-    } finally {
-      refreshing = false
     }
+  }
+
+  /** The state after this call: a request already on its way may still carry the one before a save. */
+  function refresh(): Promise<void> {
+    if (!refreshing) return (refreshing = readSnapshot().finally(() => (refreshing = null)))
+    return (following ??= refreshing.then(() => {
+      following = null
+      return refresh()
+    }))
   }
 
   async function refreshHistory() {
@@ -215,7 +221,7 @@ export function createAppStore(environment: AppEnvironment): AppStore {
       }
       stage.value = 'ready'
       await Promise.all([refresh(), refreshHistory()])
-      timers = [setInterval(() => void refresh(), SNAPSHOT_INTERVAL_MS), setInterval(() => void refreshHistory(), HISTORY_INTERVAL_MS)]
+      timers = [setInterval(() => void (refreshing ?? refresh()), SNAPSHOT_INTERVAL_MS), setInterval(() => void refreshHistory(), HISTORY_INTERVAL_MS)]
     },
     stop() {
       timers.forEach(clearInterval)

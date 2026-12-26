@@ -326,7 +326,7 @@ def test_a_driver_with_a_transport_of_its_own_cannot_enter_shadow_mode(directory
 def test_every_plugin_that_writes_through_home_assistant_says_so_and_the_others_do_not():
     from custom_components.eos_energiezentrale.energy.control.drivers import BATTERY_DRIVERS, WALLBOX_DRIVERS
     through_ha = {('battery', 'fronius'), ('battery', 'generic'), ('battery', 'victron_ha'), ('battery', 'victron_gx'),
-                  ('battery', 'solarassistant'), ('wallbox', 'nrgkick'), ('wallbox', 'generic'), ('wallbox', 'switched_socket')}
+                  ('battery', 'solarassistant'), ('battery', 'solaredge_ha'), ('wallbox', 'nrgkick'), ('wallbox', 'generic'), ('wallbox', 'switched_socket')}
     for kind, registry in (('battery', BATTERY_DRIVERS), ('wallbox', WALLBOX_DRIVERS)):
         for identifier, factory in registry.items():
             assert (kind, identifier) in through_ha or factory.plugin_class.writes_via_home_assistant is False, (kind, identifier)

@@ -1,5 +1,6 @@
-"""EOS exchange outside the control lock: plan, forecast and price polling, and confirmed
-synchronisation of battery limits, vehicle charging limits and vehicle goals.
+"""EOS exchange outside the control lock: plan, forecast and price polling, the measured values
+of each control cycle, and confirmed synchronisation of battery limits, vehicle charging limits
+and vehicle goals.
 
 Every request runs in the executor as a background task. Its result is applied under the
 coordinator's work lock and only if the request still matches the current state; otherwise
@@ -77,6 +78,7 @@ class EOSSync:
         self.goal_last = {}
         self.vehicle_tasks = {}
         self.vehicle_last = {}
+        self.measurement_task = None
 
     @property
     def app(self):
@@ -94,10 +96,12 @@ class EOSSync:
             app.external_battery_sync = True
             app.external_goal_sync = True
             app.external_vehicle_sync = True
+            app.external_measurement_sync = True
             for _, child, _ in getattr(app, 'controllers', ()):
                 child.external_battery_sync = True
                 child.external_goal_sync = True
                 child.external_vehicle_sync = True
+                child.external_measurement_sync = True
 
     def reset_polling(self):
         """Poll every EOS resource at the next opportunity."""
@@ -111,12 +115,37 @@ class EOSSync:
         self.schedule_battery()
         self.schedule_goals()
         self.schedule_vehicles()
+        self.schedule_measurements()
 
     def cancel(self):
-        tasks = [self.battery_task, *self.goal_tasks.values(), *self.vehicle_tasks.values(), *self.poll_tasks.values()]
+        tasks = [self.battery_task, self.measurement_task, *self.goal_tasks.values(), *self.vehicle_tasks.values(), *self.poll_tasks.values()]
         for task in tasks:
             if task and not task.done():
                 task.cancel()
+
+    # Measured values -------------------------------------------------------------------------
+    def schedule_measurements(self):
+        """Send what the last cycle measured; while an exchange runs, the next one takes the latest values."""
+        if self.coordinator.closing or self.measurement_task and not self.measurement_task.done():
+            return
+        pending = [(app, app.eos_measurements, exchange) for app in self.coordinator.vehicle_controllers()
+                   if (exchange := app.take_measurement_exchange()) is not None]
+        if pending:
+            self.measurement_task = self.coordinator.hass.async_create_background_task(
+                self._sync_measurements(pending), 'EOS measurements')
+
+    async def _sync_measurements(self, pending):
+        coordinator, results = self.coordinator, []
+        for app, sync, exchange in pending:
+            try:
+                results.append((app, sync, await coordinator.hass.async_add_executor_job(exchange), None))
+            except Exception as error:
+                results.append((app, sync, None, error))
+        async with coordinator.work_lock:
+            for app, sync, done, error in results:
+                # A new EOS configuration starts over with a new record of what was sent.
+                if app.eos_measurements is sync:
+                    app.measurements_exchanged(done, error)
 
     # Vehicle charging limits -----------------------------------------------------------------
     def schedule_vehicles(self):

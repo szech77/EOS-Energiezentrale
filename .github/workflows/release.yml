@@ -5,7 +5,8 @@ name: Release
 # commit at the start is published, and only after a CI run of exactly that commit on
 # that branch passed the required checks. main publishes a stable release or a release
 # candidate; feature/, bug/ and bugfix/ branches a development build. Not starting it
-# means no release.
+# means no release. Known advisories in dependencies and an incomplete audit must be
+# accepted before the build.
 on:
   workflow_dispatch:
     inputs:
@@ -59,10 +60,103 @@ jobs:
           test "$REF_TYPE" = branch
           python tools/release.py verify-source --repository "$REPOSITORY" --commit "$COMMIT" --branch "$BRANCH" --channel "$CHANNEL"
 
-  # Dependency code runs only here, without write permissions.
+  # The CI only warns about advisories and failed audits. A new audit covers what was published since.
+  # A scanner that fails, hangs or cannot be installed does not end the release: the
+  # classification names the incomplete audit and a reviewer decides.
+  audit:
+    name: Audit dependencies
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      security-events: read
+    outputs:
+      accept: ${{ steps.classify.outputs.accept }}
+      incomplete: ${{ steps.classify.outputs.incomplete }}
+      advisories: ${{ steps.classify.outputs.advisories }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install security tools
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python -m pip install -r requirements-dev.txt
+      - name: Audit development and Home Assistant test dependencies
+        id: audit
+        continue-on-error: true
+        timeout-minutes: 4
+        run: python -m pip_audit -r requirements-dev.txt -r requirements-test.txt --strict --format json --output "$RUNNER_TEMP/pip-audit.json"
+      - name: Audit frontend dependencies
+        id: npm_audit
+        continue-on-error: true
+        timeout-minutes: 2
+        working-directory: frontend
+        run: npm audit --audit-level=moderate --json > "$RUNNER_TEMP/npm-audit.json"
+      # No acceptance is needed if both audits are complete and a required reviewer of the
+      # environment dismissed every reported advisory in Code scanning.
+      - name: Classify dependency audit results
+        id: classify
+        env:
+          AUDIT: ${{ steps.audit.outcome }}
+          NPM_AUDIT: ${{ steps.npm_audit.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: >-
+          python tools/dependency_audit.py classify
+          --pip-audit-outcome "$AUDIT" --pip-audit "$RUNNER_TEMP/pip-audit.json"
+          --npm-audit-outcome "$NPM_AUDIT" --npm-audit "$RUNNER_TEMP/npm-audit.json"
+          --repository "$REPOSITORY" --environment dependency-findings
+          --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
+
+  # Waits for a required reviewer of the protected dependency-findings environment.
+  # Approve accepts the advisories or the incomplete audit for this release; Reject or a missing protection rule
+  # ends it without a publication.
+  dependency_findings:
+    name: Accept dependency findings
+    needs: audit
+    if: needs.audit.outputs.accept == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: dependency-findings
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Require a protected environment and record the accepted advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          ADVISORIES: ${{ needs.audit.outputs.advisories }}
+          INCOMPLETE: ${{ needs.audit.outputs.incomplete }}
+        run: |
+          python tools/dependency_audit.py require-reviewers --repository "$REPOSITORY" --environment dependency-findings
+          echo "Accepted dependency advisories for this release: ${ADVISORIES:-none reported}; incomplete audit: $INCOMPLETE" >> "$GITHUB_STEP_SUMMARY"
+
+  # Dependency code is built only here, without write permissions, and only after the
+  # acceptance: the artifact would expire while a reviewer is awaited. The skipped
+  # acceptance needs a status function; the results are checked explicitly.
   bundle:
     name: Build the Vue bundle
-    needs: verify
+    needs: [verify, audit, dependency_findings]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.audit.result == 'success' &&
+      ((needs.audit.outputs.accept == 'true' && needs.dependency_findings.result == 'success') ||
+      (needs.audit.outputs.accept == 'false' && needs.dependency_findings.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -90,6 +184,7 @@ jobs:
   publish:
     name: Publish
     needs: [verify, bundle]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.bundle.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

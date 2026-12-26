@@ -24,6 +24,7 @@ from .bridge.history import HistoryService
 from .bridge.measurement_check import MeasurementCheck
 from .bridge.overview import OverviewService
 from .bridge.weather_forecast import WeatherForecast
+from .bridge.write_monitor import WriteMonitorService
 from .energy.accounting.report_values import current_day_values
 from .energy.control.controller import Controller
 from .energy.control.settings import changed_settings, settings_payload
@@ -65,6 +66,7 @@ class EnergyCoordinator(DataUpdateCoordinator):
         self.measurement_check = MeasurementCheck(self)
         self.appliances = ApplianceService(self)
         self.appliance_entries = ApplianceEntries(self)
+        self.write_monitor = WriteMonitorService(self)
         self.eos_sync.take_over()
 
     def _tick(self):
@@ -224,6 +226,7 @@ class EnergyCoordinator(DataUpdateCoordinator):
             self.eos_sync.schedule()
             self.appliances.schedule()
             self.measurement_check.schedule()
+            self.write_monitor.schedule()
             return result
 
     def vehicle_controllers(self):
@@ -368,6 +371,10 @@ class EnergyCoordinator(DataUpdateCoordinator):
                 return self.app.shadow_view(commands=True)
         return await self.hass.async_add_executor_job(view)
 
+    async def async_writes(self, values):
+        """Report of the write monitor for the panel."""
+        return await self.write_monitor.async_request(values)
+
     async def async_appliance_change(self, identity, values, source):
         """A setting of one appliance changed through its entity; logged by name, never by value."""
         if source not in CHANGE_SOURCES:
@@ -430,3 +437,5 @@ class EnergyCoordinator(DataUpdateCoordinator):
             close = getattr(self.app, 'close_resources', None)
             if close is not None:
                 await self.hass.async_add_executor_job(close)
+        # Last, so the commands of the release are stored too.
+        await self.write_monitor.async_flush()

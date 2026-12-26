@@ -69,6 +69,16 @@ CHARGER = {
 }
 
 
+# A charge point of evcc through marq24's integration, with the state of charge of the car on it.
+LOADPOINT = {
+    'loadpoint': ('evcc_intg', 'Ladepunkt Garage', 'marq24', 'Ladepunkt Garage [evcc]', 'loadpoint_garage_0001', [
+        ('sensor', 'ladeleistung', 'power', 'W', 'Ladeleistung', None, None, False),
+        ('binary_sensor', 'laedt', 'battery_charging', None, 'Lädt', None, None, False),
+        ('binary_sensor', 'verbunden', 'plug', None, 'Verbunden', None, None, False),
+        ('sensor', 'fahrzeug_soc', 'battery', '%', 'Fahrzeug Ladestand', None, None, False)]),
+}
+
+
 async def add_charger(hass, devices=CHARGER):
     """Register the devices of ``devices``, each in the config entry of its integration; returns their ids."""
     device_registry, entity_registry = dr.async_get(hass), er.async_get(hass)

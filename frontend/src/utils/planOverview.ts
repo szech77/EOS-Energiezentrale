@@ -1,5 +1,5 @@
 /**
- * EOS plan of all devices on the overview (the last 3 h and the next 12 h, 24 h or 3 days), the grid
+ * EOS plan of all devices on the overview (the last 3 h and the next 12 h, 24 h or the whole plan), the grid
  * price on the same time axis, and the list of what happens next.
  */
 import type { Host } from '@/types/host'
@@ -15,10 +15,10 @@ const HOUR = 3_600_000
 const QUARTER = HOUR / 4
 /** History shown before "now" in every range. */
 export const PLAN_BEFORE = 3 * HOUR
-/** Ranges in hours; a longer one is offered only while the plan reaches into it. */
+/** Ranges in hours; the last one is the whole plan (at most 3 days), offered only while the plan goes beyond 24 h. */
 export const PLAN_RANGES = [12, 24, 72] as const
 export type PlanRange = (typeof PLAN_RANGES)[number]
-/** What the plan shows unless the viewer chooses another range. */
+/** What the plan shows unless the viewer chooses another range or the plan ends within 12 hours. */
 export const PLAN_DEFAULT: PlanRange = 24
 /** The backend draws the battery and car plan for 24 h; what lies beyond is a rough outlook. */
 const OUTLOOK_FROM = 24 * HOUR
@@ -202,11 +202,22 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
   /** Planned intervals of a device that carry a mode. */
   const plannedRows = (rows: readonly ModeInterval[] | undefined) => (rows ?? []).filter(row => row.kind === 'plan' && row.mode)
 
+  /**
+   * Cut planned intervals at the end of the plan in force. The forecast overview is kept for some minutes and may
+   * still hold an earlier, longer plan; what it says beyond the end of the current plan is no plan any more.
+   */
+  function untilPlanEnd<T extends { end: number; start: number }>(snapshot: OverviewSnapshot, rows: readonly T[]): T[] {
+    const end = Date.parse(snapshot.plan_end ?? '')
+    if (Number.isNaN(end)) return [...rows]
+    return rows.filter(row => row.start < end).map(row => (row.end > end ? { ...row, end } : row))
+  }
+
   /** Battery plan of the forecast overview as intervals; they continue the backend's plan beyond 24 h. */
-  function outlookModes(overview: ForecastOverview | null, from: number): ModeInterval[] {
+  function outlookModes(snapshot: OverviewSnapshot, now: number, overview: ForecastOverview | null): ModeInterval[] {
+    const from = outlookStart(snapshot, now)
     const modes = overview?.battery?.batteries.find(entry => (entry.modes?.length ?? 0) > 0)?.modes ?? []
     const rows: ModeInterval[] = []
-    for (const row of intervals(modes)) {
+    for (const row of untilPlanEnd(snapshot, intervals(modes))) {
       if (row.end <= from) continue
       const mode = eosMode(row.value)
       const last = rows.at(-1)
@@ -238,20 +249,32 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
     let end = now
     // Without a storage there is no battery plan, however the forecast overview fills its modes.
     const storage = consumerEnabled(snapshot, 'battery')
-    for (const row of [...(storage ? plannedRows(timeline?.battery) : []), ...plannedRows(timeline?.car)]) end = Math.max(end, row.end)
-    if (storage) for (const row of outlookModes(overview, outlookStart(snapshot, now))) if (row.mode) end = Math.max(end, row.end)
-    for (const zone of heatZones(snapshot, overview)) end = Math.max(end, intervals(zone.power_planned ?? []).at(-1)?.end ?? end)
+    // An unplugged car is nothing the plan reaches: the backend carries that state on to 24 hours.
+    const car = plannedRows(timeline?.car).filter(row => row.mode !== 'DISCONNECTED')
+    for (const row of [...(storage ? plannedRows(timeline?.battery) : []), ...car]) end = Math.max(end, row.end)
+    if (storage) for (const row of outlookModes(snapshot, now, overview)) if (row.mode) end = Math.max(end, row.end)
+    for (const zone of heatZones(snapshot, overview)) end = Math.max(end, untilPlanEnd(snapshot, intervals(zone.power_planned ?? [])).at(-1)?.end ?? end)
     return end
   }
 
   /**
-   * The ranges the plan reaches into. Without a plan beyond 12 hours there is nothing to choose and the plan
-   * shows its usual 24 hours; a plan beyond 24 hours adds the 3 days.
+   * The ranges to choose from: 12 and 24 hours for every plan (prices and appliances may go on after its end),
+   * the whole plan only when it goes beyond 24 hours. Empty without a plan.
    */
   function ranges(snapshot: OverviewSnapshot, now: number, overview: ForecastOverview | null): PlanRange[] {
     const end = reach(snapshot, now, overview)
-    if (end <= now + 12 * HOUR) return []
+    if (end <= now) return []
     return end > now + OUTLOOK_FROM ? [...PLAN_RANGES] : PLAN_RANGES.filter(hours => hours <= 24)
+  }
+
+  /**
+   * The range to show: the viewer's choice while it is offered, else the usual 24 hours, or 12 hours when the
+   * plan ends within them, because the second half would be empty.
+   */
+  function rangeOf(snapshot: OverviewSnapshot, now: number, overview: ForecastOverview | null, chosen: PlanRange | null): PlanRange {
+    if (chosen !== null && ranges(snapshot, now, overview).includes(chosen)) return chosen
+    const end = reach(snapshot, now, overview)
+    return end > now && end <= now + 12 * HOUR ? 12 : PLAN_DEFAULT
   }
 
   /**
@@ -319,7 +342,7 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
   }
 
   /** A heat pump band: planned power as blocks, measured power of the past as thin bars. */
-  function heatBand(zone: HeatZone, win: PlanWindow, slots: readonly Slot[], several: boolean): Band | null {
+  function heatBand(snapshot: OverviewSnapshot, zone: HeatZone, win: PlanWindow, slots: readonly Slot[], several: boolean): Band | null {
     const source = zone.source_id ?? zone.zone_id
     const id = `heat/${source}`
     const name = several ? t('plan.lane_heat_named', { name: source }) : t('plan.lane_heat')
@@ -350,7 +373,7 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
       }
     }
     const within = <T extends { start: number; end: number }>(rows: readonly T[]) => rows.filter(row => row.end > win.start && row.start < win.end)
-    const blocks = within(intervals(zone.power_planned ?? []))
+    const blocks = within(untilPlanEnd(snapshot, intervals(zone.power_planned ?? [])))
     // A plan without power in the window is still a plan: the band shows that the heat pump stays off.
     if (!blocks.length) return null
     const segments = blocks.filter(row => isNumber(row.value) && row.value > 0).map(row => part('plan', row.start, row.end, row.value))
@@ -370,6 +393,7 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
 
   return {
     ranges,
+    rangeOf,
     /**
      * "What happens when?": one band per device on a common time axis, the grid price above them.
      * `width` is the shown width of the bands in pixels, `hours` the range (see `ranges`). `overview` is the
@@ -378,7 +402,7 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
      */
     bands(snapshot: OverviewSnapshot, now: number, width: number, hours: PlanRange = PLAN_DEFAULT, overview: ForecastOverview | null = null) {
       const start = now - PLAN_BEFORE
-      // 12 h and 24 h are fixed; the 3 days end where the plan ends, but not before 24 h.
+      // 12 h and 24 h are fixed; the whole plan ends where the plan ends, but not before 24 h.
       const end = hours === 72 ? Math.min(now + hours * HOUR, Math.max(reach(snapshot, now, overview), now + OUTLOOK_FROM)) : now + hours * HOUR
       const win: PlanWindow = { start, end, now }
       const cars = consumerEnabled(snapshot, 'car')
@@ -390,7 +414,7 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
       const storage = consumerEnabled(snapshot, 'battery')
       const battery = storage ? snapshot.mode_timeline?.battery : undefined
       // The battery plan goes on with the forecast overview where the backend's plan ends.
-      const batteryRows = [...(battery ?? []), ...(battery ? outlookModes(overview, outlookStart(snapshot, now)) : [])]
+      const batteryRows = [...(battery ?? []), ...(battery ? outlookModes(snapshot, now, overview) : [])]
       const own = [
         ...(storage ? [{ id: 'battery', name: t('device.battery'), icon: 'battery', href: '#battery', rows: batteryRows }] : []),
         ...cars.map(car => ({ ...car, icon: 'car' })),
@@ -400,7 +424,7 @@ export function createPlanOverview(host: Host, format: Format, states: StateLabe
         ({ ...device, kind: 'mode', segments: segmentsOf(device.id, device.name, device.icon, rows ?? [], start, end), actual: [] })
       const slots = priceSlots(snapshot, overview)
       const zones = heatZones(snapshot, overview)
-      const heat = zones.map(zone => heatBand(zone, win, slots, zones.length > 1)).filter((band): band is Band => band !== null)
+      const heat = zones.map(zone => heatBand(snapshot, zone, win, slots, zones.length > 1)).filter((band): band is Band => band !== null)
       const valid = planned(battery) || cars.some(car => planned(car.rows)) || heat.length > 0
       const bands: Band[] = [
         ...own.map(modeBand).filter(band => band.segments.length),

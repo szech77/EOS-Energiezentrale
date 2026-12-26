@@ -16,7 +16,7 @@ const forecast = [row(0, 3700, 40, { solar: 5000 }), row(1, 0, 47.4, { price: 36
 /** Charge plan of the backend for the given vehicle inputs (fast charging, errors, read-only …). */
 export function chargePlan(values: Record<string, unknown> = {}): ChargePlan {
   const data = {
-    armed: true, live: { car_soc: 40, car_connected: true }, charge_target_soc: 80, charge_departure: iso(NOW + 8 * HOUR),
+    armed: true, live: { car: 3700, car_soc: 40, car_connected: true }, charge_target_soc: 80, charge_departure: iso(NOW + 8 * HOUR),
     charge_limits: { capacity_wh: 50000, efficiency: 1, maximum_w: 11000, max_current_a: 16, phases: null },
     vehicle_forecast_source: 'eos', settings: { fast: false }, errors: {}, plan_generated_at: iso(NOW - 2 * 60000), forecast, ...values,
   }

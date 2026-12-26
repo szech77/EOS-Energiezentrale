@@ -266,6 +266,11 @@ def trivy(data):
     return report("Trivy Secrets", "trivy-secrets", findings)
 
 
+# A failed dependency audit is a warning (tools/dependency_audit.py). Its report is left out
+# instead of uploaded empty, which would close the existing alerts.
+OPTIONAL = frozenset({"pip-audit", "npm-audit"})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bandit", type=Path, required=True)
@@ -293,7 +298,7 @@ def main():
         except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
             # Never print parser errors or raw source; a secret may be contained there.
             print(name + ": missing, incomplete or invalid scanner report")
-            failed = True
+            failed = failed or name not in OPTIONAL
     return int(failed)
 
 

@@ -2,6 +2,7 @@
 from datetime import datetime,timezone
 from math import ceil,floor
 
+from ._transport.steady_current import SteadyCurrent
 from ..sdk import (
     BatteryDriver, BatteryFeatures, BatteryReading, DeviceNotReady, Measurement, PluginField, PluginInfo,
     PluginParameterError, UnsupportedFeature, confirmed_state, entity_reading, number, parameters,
@@ -43,6 +44,7 @@ class VictronHA(BatteryDriver):
         # A signed DC sensor is not two independent AC history measurements.
         self.ids.update(charge_power='',discharge_power='',mode=self.ids['ess_mode'])
         self.enabled=self.values['control_enabled']
+        self._current=SteadyCurrent()
         self.provides_site_consumption=bool(self.ids['house_total'])
         for key in ('charge_efficiency','discharge_efficiency'):
             if not .1<=self.values[key]<=1: raise PluginParameterError('Invalid Victron efficiency',key)
@@ -146,6 +148,8 @@ class VictronHA(BatteryDriver):
         if command.mode in {'grid_charge','block_discharge'}: discharge_w=0
         if command.mode=='grid_discharge': charge_w=0
         charge_target=self._floor_limit(charge_w,incoming,charge)
+        if charge[0].get('attributes',{}).get('unit_of_measurement')=='A':
+            charge_target=self._current.steady(charge_target,charge_w,charge[3])
         discharge_target=self._floor_limit(discharge_w,outgoing,discharge)
         if discharge_target*outgoing+1e-6<command.required_discharge_w: raise ValueError('Victron discharge support unavailable')
         demand=grid+reading_now.discharge-reading_now.charge
@@ -167,6 +171,7 @@ class VictronHA(BatteryDriver):
     @plugin_operation('release')
     def _release(self,states):
         if not self.enabled: return
+        self._current=SteadyCurrent()
         # Explicit fallback values also work after a restart, when in-memory ownership is lost.
         controls={key:self._number(key) for key in ('grid_setpoint','charge_limit','discharge_limit')}
         values={'grid_setpoint':self.values['release_setpoint'],'charge_limit':self.values['release_charge_limit'],

@@ -1016,7 +1016,7 @@ class FoundDevices(GuidedSetup):
         self.assertEqual(labels, [
             'Speicher: Huawei LUNA2000', 'E-Auto: Volkswagen ID.3', 'Haushaltsgerät: Geschirrspüler (Bosch SMV6ZCX42E)',
             'Haushaltsgerät: Steckdose Waschmaschine (Shelly Plug S)', 'Speicher von Hand eintragen',
-            'E-Auto von Hand eintragen', 'Haushaltsgerät von Hand eintragen (z. B. Spülmaschine)'])
+            'Weiteres E-Auto von Hand eintragen', 'Haushaltsgerät von Hand eintragen (z. B. Spülmaschine)'])
         self.assertEqual(ticked, [f"storage:{ids['luna']}", f"vehicle:{ids['id3']}", f"appliance:{ids['dish']}",
                                   f"appliance:{ids['plug']}"])
         result = await self.step(result, {'devices': ticked})
@@ -1107,6 +1107,62 @@ class FoundDevices(GuidedSetup):
         self.assertEqual(form_fields(result)['kind'][0].default(), 'dishwasher')
         self.assertIsNone(suggested(form_fields(result)['name'][0]))
         self.assertTrue(ids)
+
+
+class OneWallboxTwoCars(GuidedSetup):
+    """The car found at a wallbox is ticked together with a car entered by hand, so the second car is set up
+    at the wallbox the first one has (issue 242)."""
+
+    async def second_car(self, **answer):
+        """The wallbox page of the second car, answered with the wallbox of the first one."""
+        from helpers.found_devices import LOADPOINT, add_charger
+        await add_charger(self.hass, LOADPOINT)
+        self.hass.states.async_set('sensor.ladepunkt_garage_ladeleistung', 0, {'unit_of_measurement': 'W'})
+        result = await self.through_pv(await self.until_site())
+        options = {row['label']: row['value'] for row in form_fields(result)['devices'][1].config['options']}
+        wallbox_car = next(value for label, value in options.items() if label.endswith('(E-Auto an der Wallbox)'))
+        self.assertIn('Weiteres E-Auto von Hand eintragen', options)
+        result = await self.step(result, {'devices': [wallbox_car, 'manual_storage', 'manual_vehicle']})
+        self.assertEqual(result['step_id'], 'vehicle_quick')
+        # The found wallbox needs nothing else: the first car is added without a page of the wallbox.
+        result = await self.step(result, {'name': 'Auto 1', 'capacity_kwh': 60, 'wallbox_type': 'generic',
+                                          'soc_entity': 'sensor.ladepunkt_garage_fahrzeug_soc'})
+        result = await self.add_storage(result)
+        self.assertEqual(result['step_id'], 'vehicle_quick')
+        result = await self.step(result, {'name': 'Auto 2', 'capacity_kwh': 50, 'wallbox_type': 'generic'})
+        self.assertEqual(result['step_id'], 'vehicle_control')
+        # Its entities are taken: nothing is suggested, and the user picks the same ones again.
+        self.assertIsNone(suggested(form_fields(result)['power'][0]))
+        self.answer = {'power': 'sensor.ladepunkt_garage_ladeleistung',
+                       'plugged': 'binary_sensor.ladepunkt_garage_verbunden', 'max_current_a': 16, 'max_phases': '3'}
+        return await self.step(result, {**self.answer, **answer})
+
+    def cars(self):
+        return {row.title: row.data for row in self.created_entry().subentries.values()
+                if row.subentry_type == 'vehicle'}
+
+    async def test_the_page_names_the_car_on_that_wallbox_and_how_to_go_on(self):
+        result = await self.second_car()
+        self.assertEqual((result['step_id'], result['errors']), ('vehicle_control', {'power': 'wallbox_shared'}))
+        self.assertEqual(result['description_placeholders']['other'], 'Auto 1')
+        marker, field = form_fields(result)['shared_wallbox']
+        self.assertEqual((marker.default(), field.config['options']), ('change', ['change', 'no_wallbox', 'skip']))
+
+    async def test_the_second_car_can_be_saved_without_a_wallbox_of_its_own(self):
+        result = await self.second_car()
+        result = await self.step(result, {**self.answer, 'shared_wallbox': 'no_wallbox'})
+        result = await self.prices(result, grid_fee=True)
+        await self.finished(result, 'second_car_without_wallbox')
+        cars = self.cars()
+        self.assertEqual({name: (car['wallbox_type'], car.get('resource')) for name, car in cars.items()},
+                         {'Auto 1': ('generic', 'ev1'), 'Auto 2': ('none', None)})
+
+    async def test_a_car_that_is_there_already_is_not_added_twice(self):
+        result = await self.second_car()
+        result = await self.step(result, {**self.answer, 'shared_wallbox': 'skip'})
+        result = await self.prices(result, grid_fee=True)
+        await self.finished(result, 'second_car_skipped')
+        self.assertEqual(list(self.cars()), ['Auto 1'])
 
 
 class HouseCheck(GuidedSetup):
